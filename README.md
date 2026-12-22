@@ -1,4 +1,4 @@
-# 米家 MCP（EG-MiHomeMcp）v1.5.0
+# 米家 MCP（EG-MiHomeMcp）v1.5.1
 
 把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
 
@@ -29,7 +29,9 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
   - 读取 `getServices()` 枚举服务/属性/动作（能力树：`nameType`、可写、单位、枚举/范围、动作入参）；
   - `getPropertyIid(nameType)` / `getActionIid(nameType)` 定位 `siid/piid/aiid`；
   - `newPropertyParam` / `newActionParam` → `setSpecProperty` / `doAction` 下发；
-  - 写入后用 `getSpecProperties` 实时回读校验（`verified` 字段），不把接口返回成功当物理生效。
+  - 写入后通过 `getSpecProperties` 长轮询回读确认（`on/off` 总预算 14s、命中即提前返回）：`verified = readable && matched`，`confirmed` 表示已下发且回读一致，`dispatched` 表示已被原生控制器受理下发；返回成功但回读不符时不会当作成功。
+- `on/off` 优先使用能力树原生动作 `turn-on` / `turn-off`，没有动作时才写 `switch` 属性；属性写入返回成功但回读不符/读不到时，回退到原生 `turn-on` / `turn-off` 动作。
+- 已移除 `on/off` 幂等跳过：无论本地状态已知、未知还是已等于目标值，都会真实下发并由回读确认，避免陈旧缓存导致假成功。
 - **设备与房间**：设备列表来自 `XmPluginHostApi.getDeviceList()`，在线状态取 `getDeviceByDid(did).isOnline`；房间来自 `getRoomAll()`（`RoomStat{id,name,dids}`）；状态属性用 `getPropertyIid(nameType)` 解析。
 - **小爱音箱**：点歌/播放控制/播报复用同一个 `DeviceController` —— 通过设备能力树里的 `execute-text-directive`（执行文本指令）/ `play-text`（播放指定文字）动作交由小爱执行其原生点歌/播放流程，音量写 `volume` 属性。
 - **日志 / 保活**：日志使用 EGLC（纯 Rust 日志 SDK，JNI 加载）；米家宿主进程内使用 EGK 复用米家已有前台服务保活。
@@ -49,12 +51,12 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 | `run_scene` | 执行场景（**尚未接入**） |
 | `refresh_devices` | 刷新设备列表与状态缓存 |
 
-常见用法：先 `list_devices` 拿到设备 id（或直接用唯一设备名）→ 需要复杂控制时 `get_device_capabilities` 查看可写属性/动作 → `control_device` 执行。
+常见用法：先 `list_devices` 拿到设备 id（或直接用唯一设备名）→ 需要复杂控制时 `get_device_capabilities` 查看可写属性/动作 → `control_device` 执行（`on/off` 等文本控制返回 `dispatched`、`confirmed`、`verified`、`status=confirmed|dispatched|failed`，便于区分“已下发”和“已确认”）。
 
 ## 安装（使用 Release APK）
 
 - 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.601）。
-- 安装 `MiHomeMcp-v1.5.0.apk` 后在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 安装 `MiHomeMcp-v1.5.1.apk` 后在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
 - 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
 - 客户端接入示例（Streamable HTTP）：
 

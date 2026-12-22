@@ -165,28 +165,8 @@ public class DeviceController {
                 appendLog("[mihome] busy " + d.displayName() + " " + act + " source=" + source + " req=" + req);
                 return out;
             }
-            // on/off 幂等跳过：本地状态在线、新鲜且已是目标状态，不下发；离线/未知/缓存态不得跳过
-            DeviceState cur = store.getState(d.id);
-            boolean fresh = cur.onlineKnown && cur.online && cur.onKnown
-                    && "live".equals(cur.source) && !cur.stale
-                    && ControlGate.isFresh(cur.ts, now, 15000);
-            if ("on".equals(act) || "off".equals(act)) {
-                boolean targetOn = "on".equals(act);
-                if (ControlGate.shouldSkipOnOff(cur.on, fresh, targetOn)) {
-                    out.put("ok", true);
-                    out.put("skipped", targetOn ? "already-on" : "already-off");
-                    out.put("verified", true);
-                    out.put("channel", "mihome");
-                    out.put("req", req);
-                    JSONObject rb = new JSONObject();
-                    rb.put("skipped", true);
-                    out.put("readback", rb);
-                    out.put("state", cur.toJson());
-                    appendLog("[mihome] skipped " + d.displayName() + " " + act + " source=" + source
-                            + " req=" + req + " fresh=" + fresh);
-                    return out;
-                }
-            }
+            // v1.5.1：移除 on/off 幂等跳过。本地缓存可能陈旧或状态未知，跳过下发会产生假成功；
+            // 现在始终真实下发到米家原生控制器，并由回读区分“已下发”(dispatched) 与“已确认”(confirmed)。
             JSONObject r = MiHomeRelay.control(ctx, d, act, extras);
             boolean ok = r.optBoolean("ok", false);
             boolean verified = r.optBoolean("verified", false);
@@ -202,37 +182,42 @@ public class DeviceController {
             if (ok) {
                 DeviceState st = store.getState(d.id);
                 JSONObject rb = r.optJSONObject("readback");
-                // verified=false（legacy/无回读能力）：不把 online 刷成乐观的 true，沿用旧在线状态。
-                if (verified) {
+                boolean confirmed = r.optBoolean("confirmed", verified);
+                boolean dispatched = r.optBoolean("dispatched", ok);
+                // 只有回读确认（readable && matched）才更新设备状态；仅“已下发”时保留旧状态，不写乐观值。
+                if (verified && confirmed) {
                     st.online = true;
                     st.onlineKnown = true;
                     st.stateKnown = true;
                 }
-                if ("on".equals(act)) { st.on = true; st.onKnown = true; }
-                else if ("off".equals(act)) { st.on = false; st.onKnown = true; }
-                else if ("toggle".equals(act)) {
-                    st.on = r.has("value") ? truthy(r.opt("value")) : !st.on;
-                    st.onKnown = true;
-                } else if ("brightness".equals(act) || "brightness_delta".equals(act)) {
-                    st.brightness = actualInt(rb, r, st.brightness);
-                } else if ("targetTemp".equals(act)) {
-                    st.targetTemp = actualDouble(rb, r, st.targetTemp);
-                } else if ("mode".equals(act)) {
-                    st.mode = actualInt(rb, r, st.mode);
-                } else if ("colorTemp".equals(act)) {
-                    st.colorTemp = actualInt(rb, r, st.colorTemp);
+                if (verified && confirmed) {
+                    if ("on".equals(act)) { st.on = true; st.onKnown = true; }
+                    else if ("off".equals(act)) { st.on = false; st.onKnown = true; }
+                    else if ("toggle".equals(act)) {
+                        st.on = r.has("value") ? truthy(r.opt("value")) : !st.on;
+                        st.onKnown = true;
+                    } else if ("brightness".equals(act) || "brightness_delta".equals(act)) {
+                        st.brightness = actualInt(rb, r, st.brightness);
+                    } else if ("targetTemp".equals(act)) {
+                        st.targetTemp = actualDouble(rb, r, st.targetTemp);
+                    } else if ("mode".equals(act)) {
+                        st.mode = actualInt(rb, r, st.mode);
+                    } else if ("colorTemp".equals(act)) {
+                        st.colorTemp = actualInt(rb, r, st.colorTemp);
+                    }
                 }
                 st.ts = System.currentTimeMillis();
                 st.error = "";
                 st.stale = false;
-                st.source = verified ? "live" : "legacy";
+                st.source = (verified && confirmed) ? "live" : "dispatched";
                 st.lastOkTs = st.ts;
                 st.summary = st.brief();
                 store.putState(d.id, st);
             }
+            String verdict = r.optString("status", verified ? "confirmed" : (ok ? "dispatched" : "failed"));
             appendLog("[mihome] " + d.displayName() + " " + act + " source=" + source + " req=" + req
-                    + " ok=" + ok + " verified=" + verified
-                    + " skipped=" + r.optString("skipped", "-")
+                    + " ok=" + ok + " verified=" + verified + " dispatched=" + r.optBoolean("dispatched", false)
+                    + " confirmed=" + r.optBoolean("confirmed", false) + " status=" + verdict
                     + " err=" + (ok ? "-" : r.optString("error", "")));
             r.put("req", req);
             return r;

@@ -30,8 +30,8 @@ public final class MiHomeRelay {
     public static final String PREFS = "relay_auth";
     public static final String KEY_TOKEN = "token";
 
-    // 超时预算（ms）：control 最坏链路 ≈ spec 1200 + legacy 1200 + 回读 700 ≈ 3100，
-    // relay control 超时需留 ≥600ms 余量，故 4200；其余 method 按 RelayBudget 对齐。
+    // 超时预算（ms）：v1.5.1 起 on/off 回读为 12s 长轮询（提前命中即返回），
+    // control 预算需覆盖 就绪等待 + 原生动作 + 长轮询 + 余量，故 20000；其余 method 按 RelayBudget 对齐。
     public static final long LIST_TIMEOUT = RelayBudget.LIST_TIMEOUT;
     public static final long CONTROL_TIMEOUT = RelayBudget.CONTROL_TIMEOUT;
     public static final long STATE_TIMEOUT = 5000;

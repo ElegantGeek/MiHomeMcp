@@ -14,8 +14,8 @@ public final class RelayBudget {
     public static final long LIST_TIMEOUT = 4000;
     /** list 幂等重试超时下限（ms）：重试不得低于该值。 */
     public static final long LIST_RETRY_MIN = 3500;
-    /** control 总超时预算（ms）：spec + legacy + 回读 + 余量。 */
-    public static final long CONTROL_TIMEOUT = 4200;
+    /** control 总超时预算（ms）：原生控制 + on/off 14s 回读长轮询（含回退路径）+ 余量（v1.5.1 长轮询）。 */
+    public static final long CONTROL_TIMEOUT = 22000;
     /** control 就绪等待预算（ms），从 CONTROL_TIMEOUT 内扣减。 */
     public static final long READY_WAIT_CONTROL = 1500;
     /** list/state 就绪等待预算（ms）。 */
@@ -26,9 +26,9 @@ public final class RelayBudget {
     /** 最近成功回包在该窗口（ms）内视为 ready，直接下发。 */
     public static final long READY_WINDOW_MS = 3000;
     /** control 预算预留余量（ms），扣就绪等待后再扣除。 */
-    public static final long CONTROL_MARGIN_MS = 300;
-    /** control 扣减后的超时下限（ms）。 */
-    public static final long CONTROL_TIMEOUT_MIN = 1500;
+    public static final long CONTROL_MARGIN_MS = 500;
+    /** control 扣减后的超时下限（ms）：至少覆盖 12s 长轮询 + 动作/回读余量。 */
+    public static final long CONTROL_TIMEOUT_MIN = 19000;
 
     private RelayBudget() {}
 

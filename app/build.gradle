@@ -11,8 +11,8 @@ android {
         applicationId 'com.elegantgeek.mihomemcp'
         minSdk 31
         targetSdk 35
-        versionCode 18
-        versionName '1.5.0'
+        versionCode 19
+        versionName '1.5.1'
     }
 
     buildFeatures {
@@ -57,4 +57,5 @@ dependencies {
     implementation files('libs/kotlin-stdlib-2.4.20.jar')
     implementation files('libs/kotlin-reflect-2.4.20.jar')
     implementation files('libs/annotations-23.0.0.jar')
+    testImplementation 'junit:junit:4.13.2'
 }

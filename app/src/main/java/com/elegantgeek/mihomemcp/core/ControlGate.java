@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li><b>每设备单飞锁</b>：同一设备同时只允许 1 条控制在途；后到请求在等待预算内排队，
  *       超时仍在途则返回 busy；不同设备互不阻塞；释放必须配对调用（finally）。</li>
- *   <li><b>on/off 幂等判定</b>：本地状态新鲜且已是目标状态时跳过下发。</li>
+ *   <li><b>on/off 幂等跳过</b>：v1.5.1 起已禁用（恒不跳过），避免陈旧/未知状态导致假成功。</li>
  *   <li><b>语音去重</b>：按 {@code 设备|动作|归一化文本} 在窗口内去重，归一化做
  *       trim / lower / 去空白标点。</li>
  * </ul>
@@ -91,11 +91,13 @@ public final class ControlGate {
     }
 
     /**
-     * on/off 幂等跳过判定：状态新鲜且当前开关已是目标状态。
-     * toggle 及其他动作不做幂等跳过。
+     * on/off 幂等跳过判定（已禁用，恒返回 false）。
+     *
+     * <p>v1.5.1 起移除 on/off 幂等跳过：本地缓存状态可能是陈旧/未知的，跳过下发会造成“假成功”。
+     * 无论状态已知、未知还是已等于目标值，都必须真实走米家原生控制器下发并回读确认。</p>
      */
     public static boolean shouldSkipOnOff(boolean stateOn, boolean fresh, boolean targetOn) {
-        return fresh && stateOn == targetOn;
+        return false;
     }
 
     /** 文本归一化：trim / lower / 去空白与标点，保留字母、数字与 CJK 汉字。 */

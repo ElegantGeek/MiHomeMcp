@@ -14,7 +14,10 @@ import android.util.Log;
 import com.elegantgeek.mihomemcp.XposedEntry;
 import com.elegantgeek.mihomemcp.core.MiHomeRelay;
 import com.elegantgeek.mihomemcp.core.RelayExecLock;
+import com.elegantgeek.mihomemcp.core.ControlVerdict;
+import com.elegantgeek.mihomemcp.core.OnOffPolicy;
 import com.elegantgeek.mihomemcp.core.ReadbackCheck;
+import com.elegantgeek.mihomemcp.core.ReadbackPoller;
 import com.elegantgeek.mihomemcp.core.RelayOrderGuard;
 import com.elegantgeek.mihomemcp.core.DeviceSeqStore;
 import com.elegantgeek.mihomemcp.core.KeepAliveSync;
@@ -230,10 +233,14 @@ public class MiHomeBackendHook {
         if (api == null) {
             return null;
         }
+        // 只从模块 Provider 获取中继 token；不再回退读取米家进程本地 SP（其中是另一份随机 token，会造成校验失败）。
         String expected = MiHomeRelay.fetchTokenFromProvider(ctx);
-        if (expected == null || expected.isEmpty()) expected = MiHomeRelay.token(ctx);
+        for (int attempt = 0; attempt < 3 && (expected == null || expected.isEmpty()); attempt++) {
+            sleepQuiet(120);
+            expected = MiHomeRelay.fetchTokenFromProvider(ctx);
+        }
         String got = req.optString("token", "");
-        if (expected.isEmpty() || !expected.equals(got)) {
+        if (expected == null || expected.isEmpty() || !expected.equals(got)) {
             out.put("ok", false);
             out.put("channel", "mihome");
             out.put("process", currentProcessName());
@@ -874,29 +881,7 @@ private static String normalizeAction(String a) {
 
         if ("on".equals(action) || "off".equals(action)) {
             boolean target = "on".equals(action);
-            PropRef on = findPropByNames(controller, "switch");
-            if (on != null) {
-                CallResult cr = setSwitchProp(ctx, controller, on.siid, on.piid, target);
-                if (cr.ok) return finishWithReadback(ctx, out, cr, action, target, controller, on, 0);
-                // 属性写入失败时，由同一个原生控制器的 turn-on / turn-off 动作执行。
-                ActionRef ar = findActionByNameType(controller, target ? "turn-on" : "turn-off");
-                if (ar != null) {
-                    CallResult ac = doAction(ctx, controller, ar.siid, ar.aiid, new ArrayList<>());
-                    return finishAction(ctx, out, ac, action, target, controller, on);
-                }
-                return result(out, cr, action, target);
-            }
-            ActionRef ar = findActionByNameType(controller, target ? "turn-on" : "turn-off");
-            if (ar == null) {
-                out.put("ok", false);
-                out.put("error", "米家控制器未提供开关属性/开关动作");
-                out.put("api", "DeviceController.getPropertyIid");
-                return out;
-            }
-            CallResult ac = doAction(ctx, controller, ar.siid, ar.aiid, new ArrayList<>());
-            out.put("siid", ar.siid);
-            out.put("aiid", ar.aiid);
-            return finishAction(ctx, out, ac, action, target, controller, null);
+            return controlOnOff(ctx, out, controller, action, target);
         }
 
         if ("toggle".equals(action)) {
@@ -1002,17 +987,189 @@ private static String normalizeAction(String a) {
         return out;
     }
 
+    /** on/off 回读长轮询总预算：14s（10-15s 区间内完成首轮+回退动作确认），命中立即提前返回。 */
+    private static final long ONOFF_CONFIRM_BUDGET_MS = 14000;
+    /** on/off 首轮（动作/属性）回读切片：5s 内未确认则进入回退；无回退路径时可用满总预算。 */
+    private static final long ONOFF_FIRST_SLICE_MS = 5000;
+    /** 其他属性写入的回读上限。 */
+    private static final long READBACK_TIMEOUT_MS = 5000;
+    private static final long READBACK_POLL_INTERVAL_MS = 300;
+
+    /** 在总预算内计算本次回读切片：不小于 minMs，且不超过 maxMs。 */
+    private static long sliceTimeout(long deadlineMs, long maxMs, long minMs) {
+        long remain = deadlineMs - System.currentTimeMillis();
+        if (remain < minMs) remain = minMs;
+        return Math.min(maxMs, remain);
+    }
+
+    /**
+     * on/off 统一原生控制（无型号/品类分支，只按 DeviceController 能力树路由）：
+     * 1) 优先执行 turn-on / turn-off 原生动作；2) 无动作时才写 switch/on 属性；
+     * 3) 属性写入返回成功但回读不符（或读不到）时，必须回退到原生 turn-on / turn-off 动作；
+     * 4) 回读为 12s 长轮询，提前命中即返回；结果区分 dispatched（已下发）与 confirmed（已确认）。
+     */
+    private JSONObject controlOnOff(Context ctx, JSONObject out, Object controller, String action, boolean target) throws Exception {
+        final long confirmDeadline = System.currentTimeMillis() + ONOFF_CONFIRM_BUDGET_MS;
+        ActionRef ar = findSpecAction(controller, action);
+        PropRef sw = findPropByNames(controller, "switch");
+        OnOffPolicy.Step first = OnOffPolicy.firstStep(ar != null, sw != null);
+        if (first == OnOffPolicy.Step.NONE) {
+            out.put("ok", false);
+            out.put("channel", "mihome");
+            out.put("action", action);
+            out.put("dispatched", false);
+            out.put("confirmed", false);
+            out.put("verified", false);
+            out.put("status", "failed");
+            out.put("error", "米家控制器未提供开关属性/开关动作");
+            out.put("api", "DeviceController.getPropertyIid/getActionIid");
+            return out;
+        }
+        String actionNameType = "on".equals(action) ? "turn-on" : "turn-off";
+        CallResult actionCr = null;
+        if (first == OnOffPolicy.Step.ACTION) {
+            actionCr = doAction(ctx, controller, ar.siid, ar.aiid, new ArrayList<>());
+            if (actionCr.interrupted) return result(out, actionCr, action, target);
+            if (actionCr.ok) {
+                if (sw == null) {
+                    // 纯动作设备没有可读开关属性：只能确认“已下发”，不能声称 verified。
+                    out.put("actionSiid", ar.siid);
+                    out.put("actionAiid", ar.aiid);
+                    out.put("nameType", actionNameType);
+                    return buildVerdictResult(out, action, target, false,
+                            ControlVerdict.dispatchedOnly(true), null, "DeviceController.doAction", ONOFF_CONFIRM_BUDGET_MS);
+                }
+                long t1 = sliceTimeout(confirmDeadline, ONOFF_FIRST_SLICE_MS, 3000);
+                ReadbackPoller.Outcome rb = readback(ctx, controller, sw.siid, sw.piid, target, 0, t1);
+                if (rb.verified()) {
+                    out.put("siid", sw.siid);
+                    out.put("piid", sw.piid);
+                    out.put("actionSiid", ar.siid);
+                    out.put("actionAiid", ar.aiid);
+                    out.put("nameType", actionNameType);
+                    return buildVerdictResult(out, action, target, true,
+                            ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
+                            "DeviceController.doAction", t1);
+                }
+                // 动作已下发但回读未确认：若存在可写开关属性，用属性补发同一目标（幂等）。
+                if (OnOffPolicy.fallbackToProperty(true, rb.readable, rb.matched, sw != null)) {
+                    CallResult propCr = setSwitchProp(ctx, controller, sw.siid, sw.piid, target);
+                    if (propCr.ok) {
+                        long t2 = sliceTimeout(confirmDeadline, ONOFF_CONFIRM_BUDGET_MS, 4000);
+                        ReadbackPoller.Outcome rb2 = readback(ctx, controller, sw.siid, sw.piid, target, 0, t2);
+                        out.put("siid", sw.siid);
+                        out.put("piid", sw.piid);
+                        out.put("actionSiid", ar.siid);
+                        out.put("actionAiid", ar.aiid);
+                        out.put("fallback", "property");
+                        return buildVerdictResult(out, action, target, true,
+                                ControlVerdict.withReadback(true, rb2.readable, rb2.matched), rb2,
+                                "DeviceController.setSpecProperty", t2);
+                    }
+                }
+                out.put("siid", sw.siid);
+                out.put("piid", sw.piid);
+                out.put("actionSiid", ar.siid);
+                out.put("actionAiid", ar.aiid);
+                out.put("nameType", actionNameType);
+                return buildVerdictResult(out, action, target, true,
+                        ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
+                        "DeviceController.doAction", t1);
+            }
+            // 动作调用失败：若有开关属性则继续尝试属性路径。
+        }
+        if (sw != null) {
+            CallResult propCr = setSwitchProp(ctx, controller, sw.siid, sw.piid, target);
+            if (!propCr.ok) {
+                out.put("siid", sw.siid);
+                out.put("piid", sw.piid);
+                if (actionCr != null && actionCr.error != null && !actionCr.error.isEmpty()) {
+                    propCr.error = "动作失败(" + actionCr.error + ")；属性写入失败(" + propCr.error + ")";
+                }
+                return result(out, propCr, action, target);
+            }
+            long tp1 = (ar != null)
+                    ? sliceTimeout(confirmDeadline, ONOFF_FIRST_SLICE_MS, 3000)
+                    : sliceTimeout(confirmDeadline, ONOFF_CONFIRM_BUDGET_MS, 4000);
+            ReadbackPoller.Outcome rb = readback(ctx, controller, sw.siid, sw.piid, target, 0, tp1);
+            if (rb.verified()) {
+                out.put("siid", sw.siid);
+                out.put("piid", sw.piid);
+                return buildVerdictResult(out, action, target, true,
+                        ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
+                        "DeviceController.setSpecProperty", tp1);
+            }
+            // 属性写入返回成功但回读不符/读不到：必须回退到同一原生控制器的 turn-on / turn-off 动作。
+            if (OnOffPolicy.fallbackToAction(true, rb.readable, rb.matched, ar != null)) {
+                CallResult ac2 = doAction(ctx, controller, ar.siid, ar.aiid, new ArrayList<>());
+                if (ac2.ok) {
+                    long tp2 = sliceTimeout(confirmDeadline, ONOFF_CONFIRM_BUDGET_MS, 4000);
+                    ReadbackPoller.Outcome rb2 = readback(ctx, controller, sw.siid, sw.piid, target, 0, tp2);
+                    out.put("siid", sw.siid);
+                    out.put("piid", sw.piid);
+                    out.put("actionSiid", ar.siid);
+                    out.put("actionAiid", ar.aiid);
+                    out.put("nameType", actionNameType);
+                    out.put("fallback", "action");
+                    return buildVerdictResult(out, action, target, true,
+                            ControlVerdict.withReadback(true, rb2.readable, rb2.matched), rb2,
+                            "DeviceController.doAction", tp2);
+                }
+            }
+            out.put("siid", sw.siid);
+            out.put("piid", sw.piid);
+            return buildVerdictResult(out, action, target, true,
+                    ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
+                    "DeviceController.setSpecProperty", tp1);
+        }
+        return result(out, actionCr == null ? new CallResult() : actionCr, action, target);
+    }
+
+    /** 按 ControlVerdict 组装回包：ok/verified/confirmed/dispatched/status 语义严格区分。 */
+    private JSONObject buildVerdictResult(JSONObject out, String action, Object expected, boolean hasReadback,
+                                          ControlVerdict v, ReadbackPoller.Outcome rb, String apiUsed,
+                                          long timeoutMs) throws Exception {
+        out.put("ok", v.ok);
+        out.put("channel", "mihome");
+        out.put("action", action);
+        if (expected != null) out.put("value", expected);
+        out.put("dispatched", v.dispatched);
+        out.put("confirmed", v.confirmed);
+        out.put("verified", v.verified);
+        out.put("status", v.status);
+        if (apiUsed != null && !apiUsed.isEmpty()) out.put("api", apiUsed);
+        if (hasReadback && rb != null) {
+            JSONObject rbj = new JSONObject();
+            rbj.put("expect", rb.expectedText);
+            rbj.put("actual", rb.actualText);
+            rbj.put("readable", rb.readable);
+            rbj.put("matched", rb.matched);
+            rbj.put("verified", rb.readable && rb.matched);
+            rbj.put("elapsed_ms", rb.elapsedMs);
+            rbj.put("attempts", rb.attempts);
+            rbj.put("raw", rb.raw);
+            out.put("readback", rbj);
+        }
+        if (!v.ok) {
+            if (hasReadback && rb != null && !rb.readable) {
+                out.put("error", "已下发但未能在 " + timeoutMs + "ms 内回读确认: "
+                        + (rb.error == null || rb.error.isEmpty() ? "回读失败" : rb.error));
+            } else if (hasReadback && rb != null && !rb.matched) {
+                out.put("error", "已下发但回读状态不符(期望 " + rb.expectedText + "，实际 " + rb.actualText + ")");
+            } else if (!v.dispatched) {
+                out.put("error", "米家执行失败");
+            }
+        }
+        return out;
+    }
+
     private JSONObject finishAction(Context ctx, JSONObject out, CallResult cr, String action, Object expected,
                                     Object controller, PropRef pr) throws Exception {
         if (!cr.ok) return result(out, cr, action, expected);
         if (pr == null) {
-            out.put("ok", true);
-            out.put("channel", "mihome");
-            out.put("action", action);
-            if (expected != null) out.put("value", expected);
-            if (!out.has("api")) out.put("api", "DeviceController.doAction");
-            if (!out.has("verified")) out.put("verified", false);
-            return out;
+            // 无回读属性的纯动作：只标记已下发；verified 恒为 false（没有读到/匹配任何属性）。
+            return buildVerdictResult(out, action, expected, false, ControlVerdict.dispatchedOnly(true),
+                    null, out.optString("api", "DeviceController.doAction"), READBACK_TIMEOUT_MS);
         }
         return finishWithReadback(ctx, out, cr, action, expected, controller, pr, 0);
     }
@@ -1309,6 +1466,10 @@ private static String normalizeAction(String a) {
         out.put("channel", "mihome");
         out.put("action", action);
         if (value != null) out.put("value", value);
+        out.put("dispatched", cr.ok);
+        out.put("confirmed", false);
+        out.put("verified", false);
+        out.put("status", cr.ok ? "dispatched" : "failed");
         if (!cr.ok) out.put("error", cr.error == null ? "米家执行失败" : cr.error);
         else out.put("api", "mihome");
         return out;
@@ -1437,9 +1598,12 @@ private static String normalizeAction(String a) {
         }
     }
 
-    /** 遍历 DeviceController.getServices() → Service.getActions() 查找 turn-on / turn-off 动作。 */
+    /** 优先走 DeviceController.getActionIid(nameType) 定位 turn-on / turn-off，再以能力树 getServices() 兜底。 */
     private ActionRef findSpecAction(Object controller, String role) {
         if (controller == null) return null;
+        String actionType = "on".equals(role) ? "turn-on" : "turn-off";
+        ActionRef direct = findActionByNameType(controller, actionType);
+        if (direct != null) return direct;
         try {
             Object servicesObj = invokeNoArg(controller, "getServices");
             Iterable<?> services = asIterable(servicesObj);
@@ -1621,100 +1785,79 @@ private static String normalizeAction(String a) {
     }
 
     /**
-     * 写入成功后通过 getSpecProperties 实时回读，最多 2 次。
-     * 不再使用 controller.getPropertyValue() 的本地私有缓存（同实例 set 回调会写它，但新实例永远是 null）。
+     * 写入/动作成功后在超时内长轮询回读（ReadbackPoller）：可读且匹配立即返回；
+     * 不再用固定 2 次短重试，也不使用 controller 本地私有缓存。
      */
-    private ReadbackResult readback(Context ctx, Object controller, int siid, int piid, Object expected, double tolerance) {
-        ReadbackResult rb = new ReadbackResult();
-        long start = System.currentTimeMillis();
-        Object actual = null;
-        boolean readOk = false;
-        String readErr = "";
-        sleepQuiet(250);
-        Map<String, PropRef> one = new LinkedHashMap<>();
-        PropRef pr = new PropRef(); pr.siid = siid; pr.piid = piid;
-        one.put("target", pr);
-        for (int i = 0; i < 2; i++) {
-            rb.attempts++;
-            LiveRead lr = liveRead(ctx, controller, one, 1100);
-            if (lr.ok) {
-                actual = lr.values.get("target");
-                if (actual != null) { readOk = true; break; }
-                readErr = "回读值为空";
-            } else {
-                readErr = lr.error == null || lr.error.isEmpty() ? "回读失败" : lr.error;
+    private ReadbackPoller.Outcome readback(Context ctx, Object controller, final int siid, final int piid,
+                                            Object expected, double tolerance, long timeoutMs) {
+        final PropRef target = new PropRef();
+        target.siid = siid;
+        target.piid = piid;
+        ReadbackPoller.Probe probe = new ReadbackPoller.Probe() {
+            @Override public ReadbackPoller.ProbeSample read() {
+                Map<String, PropRef> one = new LinkedHashMap<>();
+                one.put("target", target);
+                LiveRead lr = liveRead(ctx, controller, one, 1200);
+                if (!lr.ok) {
+                    return ReadbackPoller.ProbeSample.unreadable(
+                            lr.error == null || lr.error.isEmpty() ? "回读失败" : lr.error);
+                }
+                Object v = lr.values.get("target");
+                if (v == null) return ReadbackPoller.ProbeSample.unreadable("回读值为空");
+                return ReadbackPoller.ProbeSample.readable(v);
             }
-            if (i < 1) sleepQuiet(180);
-        }
-        rb.elapsedMs = System.currentTimeMillis() - start;
-        if (!readOk) {
-            rb.readable = false;
-            rb.error = readErr.isEmpty() ? "回读值为空" : readErr;
-            return rb;
-        }
-        ReadbackCheck.Result cr = ReadbackCheck.compare(expected, actual, tolerance);
-        rb.readable = true;
-        rb.match = cr.match;
-        rb.expectedText = cr.expectedText;
-        rb.actualText = cr.actualText;
-        rb.raw = ReadbackCheck.describe(actual);
-        rb.reason = cr.reason;
-        return rb;
+        };
+        return ReadbackPoller.poll(probe, expected, tolerance, timeoutMs, READBACK_POLL_INTERVAL_MS,
+                ReadbackPoller.SYSTEM_CLOCK, ReadbackPoller.SYSTEM_SLEEPER);
     }
 
-    /** set 成功后做实时回读校验并组装回包：达标 ok=true；不符 ok=false；读不到 ok=false + verified=false。 */
+    /** set 成功后做实时回读校验并组装回包：verified=readable&&matched；ok 仅在回读确认后为 true。 */
     private JSONObject finishWithReadback(Context ctx, JSONObject out, CallResult cr, String action, Object expected,
                                          Object controller, PropRef pr, double tolerance) throws Exception {
         if (!cr.ok) return result(out, cr, action, expected);
-        ReadbackResult rb = readback(ctx, controller, pr.siid, pr.piid, expected, tolerance);
-        out.put("ok", rb.readable && rb.match);
-        out.put("channel", "mihome");
-        out.put("action", action);
-        out.put("verified", rb.readable);
-        if (expected != null) out.put("value", expected);
+        long timeoutMs = ("on".equals(action) || "off".equals(action) || "toggle".equals(action))
+                ? ONOFF_CONFIRM_BUDGET_MS : READBACK_TIMEOUT_MS;
+        ReadbackPoller.Outcome rb = readback(ctx, controller, pr.siid, pr.piid, expected, tolerance, timeoutMs);
         out.put("siid", pr.siid);
         out.put("piid", pr.piid);
-        JSONObject rbj = new JSONObject();
-        rbj.put("expect", rb.expectedText);
-        rbj.put("actual", rb.actualText);
-        rbj.put("elapsed_ms", rb.elapsedMs);
-        rbj.put("attempts", rb.attempts);
-        rbj.put("raw", rb.raw);
-        out.put("readback", rbj);
-        if (!rb.readable) {
-            out.put("error", "米家回读失败: " + rb.error);
-        } else if (!rb.match) {
-            out.put("error", "米家未回读到目标状态(期望 " + rb.expectedText + "，实际 " + rb.actualText + ")");
-        } else {
-            out.put("api", "mihome");
+        ControlVerdict v = ControlVerdict.withReadback(true, rb.readable, rb.matched);
+        String apiUsed = "DeviceController.setSpecProperty";
+        if ("call_action".equals(action) || "action".equals(action) || "raw".equals(action)) {
+            apiUsed = "DeviceController.doAction";
         }
-        return out;
+        return buildVerdictResult(out, action, expected, true, v, rb, apiUsed, timeoutMs);
     }
 
     /** legacy callMethod 兜底成功后：controller 可用则尝试 spec 实时回读；读不到不报假成功。 */
     private JSONObject legacyWithReadback(Context ctx, JSONObject lr, Object controller, PropRef pr, Object expected, double tolerance) throws Exception {
         try {
-            ReadbackResult rb = readback(ctx, controller, pr.siid, pr.piid, expected, tolerance);
-            lr.put("verified", rb.readable);
+            ReadbackPoller.Outcome rb = readback(ctx, controller, pr.siid, pr.piid, expected, tolerance, READBACK_TIMEOUT_MS);
+            boolean verified = rb.readable && rb.matched;
+            lr.put("verified", verified);
+            lr.put("confirmed", verified);
+            lr.put("dispatched", lr.optBoolean("ok", false));
+            lr.put("status", verified ? "confirmed" : (lr.optBoolean("ok", false) ? "dispatched" : "failed"));
             JSONObject rbj = new JSONObject();
             rbj.put("expect", rb.expectedText);
             rbj.put("actual", rb.actualText);
+            rbj.put("readable", rb.readable);
+            rbj.put("matched", rb.matched);
+            rbj.put("verified", verified);
             rbj.put("elapsed_ms", rb.elapsedMs);
             rbj.put("attempts", rb.attempts);
             rbj.put("raw", rb.raw);
             lr.put("readback", rbj);
-            if (rb.readable) {
-                lr.put("ok", rb.match);
-                if (!rb.match) {
-                    lr.put("error", "米家未回读到目标状态(期望 " + rb.expectedText + "，实际 " + rb.actualText + ")");
-                }
+            if (verified) {
+                lr.put("ok", true);
             } else {
                 lr.put("ok", false);
-                lr.put("verified", false);
-                lr.put("error", "米家回读失败: " + rb.error);
+                lr.put("error", rb.readable
+                        ? "米家未回读到目标状态(期望 " + rb.expectedText + "，实际 " + rb.actualText + ")"
+                        : "米家回读失败: " + rb.error);
             }
         } catch (Throwable t) {
             lr.put("verified", false);
+            lr.put("confirmed", false);
             lr.put("warning", "回读异常: " + (t.getMessage() == null ? t.toString() : t.getMessage()));
         }
         return lr;
@@ -2242,6 +2385,9 @@ private static String normalizeAction(String a) {
         }
         out.put("ok", cr.ok);
         out.put("action", action);
+        out.put("dispatched", cr.ok);
+        out.put("confirmed", false);
+        out.put("status", cr.ok ? "dispatched" : "failed");
         if (cr.ok) {
             out.put("api", "DeviceController.doAction");
             out.put("verified", false);

@@ -445,16 +445,42 @@ public class McpProviderBackend implements McpBackend {
         }
         out.ok = r.optBoolean("ok", false);
         out.verified = r.optBoolean("verified", false);
+        out.dispatched = r.optBoolean("dispatched", out.ok);
+        out.confirmed = r.optBoolean("confirmed", out.verified);
+        out.status = r.optString("status", out.confirmed ? "confirmed" : (out.dispatched ? "dispatched" : "failed"));
         out.skipped = r.optString("skipped", "");
         out.busy = r.optBoolean("busy", false);
         out.interrupted = RelayErrorPolicy.isInterrupted(r.optBoolean("interrupted"), r.optBoolean("cancelled"));
         out.error = r.optString("error", "");
         out.action = action;
+        // 诊断信息透传（便于调用方/日志区分动作路径、属性回退与回读耗时）
+        String apiUsed = r.optString("api", "");
+        if (!apiUsed.isEmpty()) out.extra.put("api", apiUsed);
+        String fallback = r.optString("fallback", "");
+        if (!fallback.isEmpty()) out.extra.put("fallback", fallback);
+        if (r.has("siid")) out.extra.put("siid", r.optInt("siid", -1));
+        if (r.has("piid")) out.extra.put("piid", r.optInt("piid", -1));
+        if (r.has("actionSiid")) out.extra.put("actionSiid", r.optInt("actionSiid", -1));
+        if (r.has("actionAiid")) out.extra.put("actionAiid", r.optInt("actionAiid", -1));
+        String nameType = r.optString("nameType", "");
+        if (!nameType.isEmpty()) out.extra.put("nameType", nameType);
+        JSONObject rbDiag = r.optJSONObject("readback");
+        if (rbDiag != null) {
+            out.extra.put("readback_readable", rbDiag.optBoolean("readable", false));
+            out.extra.put("readback_matched", rbDiag.optBoolean("matched", false));
+            out.extra.put("readback_elapsed_ms", rbDiag.optLong("elapsed_ms", 0));
+            out.extra.put("readback_attempts", rbDiag.optInt("attempts", 0));
+            out.extra.put("readback_actual", rbDiag.optString("actual", ""));
+        }
         JSONObject stateJson = r.optJSONObject("state");
         if (stateJson != null) out.state = stateView(DeviceState.fromJson(stateJson));
         if (out.ok) {
             String rpl = r.optString("reply", "");
-            out.reply = rpl.isEmpty() ? (action + " " + d.displayName()) : rpl;
+            if (rpl.isEmpty()) {
+                String prefix = out.confirmed ? "已确认" : (out.dispatched ? "已下发（尚未确认）" : "已执行");
+                rpl = prefix + " " + action + " " + d.displayName();
+            }
+            out.reply = rpl;
         }
         return out;
     }

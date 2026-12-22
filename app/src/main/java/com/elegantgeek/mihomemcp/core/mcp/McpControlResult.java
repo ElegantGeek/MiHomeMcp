@@ -8,6 +8,9 @@ public class McpControlResult {
     public boolean ok = false;
     public String reply = "";
     public boolean verified = false;
+    public boolean dispatched = false;
+    public boolean confirmed = false;
+    public String status = "";
     public String skipped = "";
     public boolean busy = false;
     public boolean interrupted = false;
@@ -22,6 +25,9 @@ public class McpControlResult {
         o.put("ok", ok);
         o.put("reply", reply);
         o.put("verified", verified);
+        o.put("dispatched", dispatched);
+        o.put("confirmed", confirmed);
+        o.put("status", status);
         o.put("skipped", skipped);
         o.put("busy", busy);
         o.put("interrupted", interrupted);
