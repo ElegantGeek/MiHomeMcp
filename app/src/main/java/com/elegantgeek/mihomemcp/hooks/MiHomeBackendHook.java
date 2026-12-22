@@ -1598,12 +1598,9 @@ private static String normalizeAction(String a) {
         }
     }
 
-    /** 优先走 DeviceController.getActionIid(nameType) 定位 turn-on / turn-off，再以能力树 getServices() 兜底。 */
+    /** 遍历 DeviceController.getServices() → Service.getActions() 查找 turn-on / turn-off 动作。 */
     private ActionRef findSpecAction(Object controller, String role) {
         if (controller == null) return null;
-        String actionType = "on".equals(role) ? "turn-on" : "turn-off";
-        ActionRef direct = findActionByNameType(controller, actionType);
-        if (direct != null) return direct;
         try {
             Object servicesObj = invokeNoArg(controller, "getServices");
             Iterable<?> services = asIterable(servicesObj);
