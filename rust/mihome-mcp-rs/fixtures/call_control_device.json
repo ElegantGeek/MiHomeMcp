@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"已执行 on"}],"structuredContent":{"ok":true,"reply":"已执行 on","verified":true,"skipped":"","busy":false,"interrupted":false,"unsupported":false,"error":"","action":"on","extra":{}},"isError":false}}

@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.elegantgeek.mihomemcp'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'com.elegantgeek.mihomemcp'
+        minSdk 31
+        targetSdk 35
+        versionCode 18
+        versionName '1.5.0'
+    }
+
+    buildFeatures {
+        buildConfig false
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.compilerArgs << '-parameters'
+    }
+
+
+    packagingOptions {
+        resources {
+            excludes += ['META-INF/*.kotlin_module', 'META-INF/AL2.0', 'META-INF/LGPL2.1']
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    compileOnly 'io.github.libxposed:api:102.0.0'
+    implementation files('libs/egm-0.2.0-patched.aar')
+    implementation files('libs/egk-3.2.0.jar')
+    implementation files('libs/egk-xposed-3.2.0.jar')
+    implementation files('libs/kotlin-stdlib-2.4.20.jar')
+    implementation files('libs/kotlin-reflect-2.4.20.jar')
+    implementation files('libs/annotations-23.0.0.jar')
+}

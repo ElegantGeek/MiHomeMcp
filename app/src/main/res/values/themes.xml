@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#FF00A0E9</item>
+        <item name="android:statusBarColor">#FF101418</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="DialogTheme" parent="@android:style/Theme.Material.Light.Dialog">
+        <item name="android:colorAccent">#FF00A0E9</item>
+        <item name="android:windowMinWidthMajor">90%</item>
+        <item name="android:windowMinWidthMinor">90%</item>
+    </style>
+</resources>

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"共 1 台：示例房间B示例传感器B（已关闭）"}],"structuredContent":{"devices":[{"id":"1002","name":"示例传感器B","room":"示例房间B","model":"","kind":"sensor","online":true,"on":false,"summary":"温度 24.5℃","brightness":-1,"colorTemp":-1,"targetTemp":-1,"mode":-1,"favorite":false,"imported":true,"isSensor":true}],"count":1},"isError":false}}

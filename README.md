@@ -1,0 +1,131 @@
+# 米家 MCP（EG-MiHomeMcp）v1.5.0
+
+把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
+
+> 本项目与小米 / 米家官方无任何关联，非官方项目。仅供学习研究与个人自动化使用，详见[免责声明](#免责声明)。
+
+## 功能特性
+
+- 只注入米家 App（`com.xiaomi.smarthome`），不另起独立 App 进程，不访问小米云端接口，不直连设备局域网/蓝牙协议。
+- **统一米家原生控制器**：所有设备控制、状态读取、房间列表全部交给米家 App 自身的 `XmPluginHostApi` / `DeviceController`，由米家按设备自身能力树（MIoT Spec）路由，**不按设备型号/品类写适配分支**，支持米家支持的各类设备。
+- 覆盖：设备列表、设备状态、设备控制（开关/亮度/色温/温度/模式/任意可写属性/任意动作）、设备能力树、房间列表、传感器读数、小爱音箱原生点歌/播控/音量/播报。
+- MCP 服务、日志与设置面板运行在米家宿主进程内；米家「我的 → 设置」内嵌设置面板，可开关服务、改端口、查看/复制/重置访问 Token。
+- 鉴权：强制 `Authorization: Bearer <token>`，Token 在本机随机生成，不硬编码。
+
+## 工作原理
+
+```
+AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程内 MCP 服务（EGM 引擎）
+                                                     │
+                                                     ▼
+                                          XmPluginHostApi / DeviceController
+                                                     │
+                                                     ▼
+                                   米家原生链路：局域网 / 蓝牙 / 网关 / 云端
+```
+
+- **注入与中继**：LSPosed 在米家进程加载 `MiHomeBackendHook`，注册模块内中继广播接收器；模块 App 进程通过带 Token 校验的广播把 `method(list / state / control / rooms / caps / speaker ...)` 交给米家进程执行并带回结果。
+- **统一原生控制器**：`XmPluginHostApi.getSpecDeviceController(did)` 取得 `DeviceController`：
+  - 读取 `getServices()` 枚举服务/属性/动作（能力树：`nameType`、可写、单位、枚举/范围、动作入参）；
+  - `getPropertyIid(nameType)` / `getActionIid(nameType)` 定位 `siid/piid/aiid`；
+  - `newPropertyParam` / `newActionParam` → `setSpecProperty` / `doAction` 下发；
+  - 写入后用 `getSpecProperties` 实时回读校验（`verified` 字段），不把接口返回成功当物理生效。
+- **设备与房间**：设备列表来自 `XmPluginHostApi.getDeviceList()`，在线状态取 `getDeviceByDid(did).isOnline`；房间来自 `getRoomAll()`（`RoomStat{id,name,dids}`）；状态属性用 `getPropertyIid(nameType)` 解析。
+- **小爱音箱**：点歌/播放控制/播报复用同一个 `DeviceController` —— 通过设备能力树里的 `execute-text-directive`（执行文本指令）/ `play-text`（播放指定文字）动作交由小爱执行其原生点歌/播放流程，音量写 `volume` 属性。
+- **日志 / 保活**：日志使用 EGLC（纯 Rust 日志 SDK，JNI 加载）；米家宿主进程内使用 EGK 复用米家已有前台服务保活。
+
+## MCP 工具（10 个）
+
+| 工具 | 说明 |
+|---|---|
+| `list_devices` | 列出设备（名称、房间、品类、在线/开关状态、摘要），可按 `room` 过滤 |
+| `get_device_state` | 读取设备实时状态（在线、开关、亮度、色温、目标温度、模式、温湿度/电量等） |
+| `control_device` | 统一原生控制：`on` / `off` / `toggle` / `brightness` / `brightness_delta` / `colorTemp` / `targetTemp` / `mode` / `set_prop`（能力树属性 `nameType` + 值）/ `call_action`（能力树动作 `nameType` + 入参数组）/ `raw`（`siid`/`piid`/`aiid`）。`id` 可传设备 id 或唯一设备名称 |
+| `get_device_capabilities` | 读取米家 `DeviceController` 暴露的能力树：服务、属性（`nameType`、可写、单位、枚举/范围）、动作及入参 |
+| `speaker_control` | 小爱音箱原生控制器：`play_song`（+ `query`）、`play` / `pause` / `stop` / `next` / `prev` / `toggle`、`set_volume`（+ `volume`）、`tts`（+ `text`） |
+| `list_rooms` | 米家原生房间列表（`getRoomAll()`） |
+| `list_sensors` | 传感器设备及温湿度、电量读数，可按房间过滤 |
+| `list_scenes` | 场景列表（**尚未接入**，当前返回不支持） |
+| `run_scene` | 执行场景（**尚未接入**） |
+| `refresh_devices` | 刷新设备列表与状态缓存 |
+
+常见用法：先 `list_devices` 拿到设备 id（或直接用唯一设备名）→ 需要复杂控制时 `get_device_capabilities` 查看可写属性/动作 → `control_device` 执行。
+
+## 安装（使用 Release APK）
+
+- 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.601）。
+- 安装 `MiHomeMcp-v1.5.0.apk` 后在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
+- 客户端接入示例（Streamable HTTP）：
+
+```json
+{
+  "mcpServers": {
+    "mihome": {
+      "type": "http",
+      "url": "http://<手机IP>:8766/mcp",
+      "headers": { "Authorization": "Bearer <面板生成的 token>" }
+    }
+  }
+}
+```
+
+- 默认仅监听本机回环，可在面板选择允许局域网连接（会绑定所有网卡地址）；**仅在可信网络使用**，仍强制 Bearer Token。
+
+## 从源码构建
+
+环境：JDK 17、Android SDK（platform 35 / build-tools 35.0.0）、Gradle 8.13+、Rust 工具链与 Android NDK 27.2（仅重新编译日志 JNI 库时需要）。
+
+```bash
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+export PATH="$JAVA_HOME/bin:$HOME/.cargo/bin:$PATH"
+
+# 1)（可选）重新编译 EGLC JNI 桥，产物为 app/src/main/jniLibs/arm64-v8a/libmihome_eglc.so
+cd rust/mihome-mcp-rs
+ANDROID_NDK_HOME=/path/to/android-sdk/ndk/27.2.12479018 \
+  cargo ndk -t arm64-v8a -o ../../app/src/main/jniLibs build --release --lib
+cd ../..
+
+# 2) 构建 Release APK（使用 Android 默认 debug 签名，仅适合测试/个人安装）
+gradle assembleRelease
+```
+
+产物：`app/build/outputs/apk/release/app-release.apk`。
+
+- 仓库预置了构建所需的第三方/作者组件：`app/libs/`（EGM 服务端 SDK 0.2.0 patched AAR、EGK 3.2.0 JAR、Kotlin stdlib/reflect、annotations）与 `app/src/main/jniLibs/`（EGLC JNI）。它们归各自作者所有，按其各自许可使用。
+- `local.properties`、`build/`、`*.apk`、签名 keystore 等已列入 `.gitignore`，不会被提交。
+
+## 安全说明
+
+- 模块仅注入 `com.xiaomi.smarthome`，并在米家进程内工作；MCP 服务监听需要 `INTERNET` 权限，但仅用于本地 HTTP 监听，不访问外部网络。
+- 中继广播使用 Provider 下发的模块 token 校验，只允许持有同一 token 的调用方触发米家进程操作。
+- 源码中不包含任何个人 Token、设备 ID、家庭 ID、房间/设备名称、签名密钥或本机路径。
+- Release APK 使用 Android debug 签名，仅供个人测试；如需分发请自行配置正式签名。
+
+## 已知限制
+
+- `list_scenes` / `run_scene` 场景入口尚未接入（返回 unsupported），不影响设备/房间/控制能力。
+- 依赖米家 App 内部私有接口（`XmPluginHostApi` / `DeviceController` 等），米家版本升级后可能失效，需按实际版本验证。
+- 仅支持 arm64-v8a（日志 JNI 库）。
+
+## 免责声明
+
+- 本项目为**非官方**第三方开源项目，与小米公司、米家 App 及其关联方没有任何关联、赞助或授权。
+- 本项目仅用于学习研究、技术交流和个人合法的智能家居自动化。使用者应自行遵守所在地区法律法规以及米家/小米相关用户协议与服务条款，不得用于任何违法、侵权或干扰他人设备的用途。
+- 通过本模块可执行真实的设备控制（开关、调光、空调、红外等），可能导致设备状态改变甚至产生安全/财产影响。请在非关键设备上充分测试，控制重要设备前自行确认风险。
+- 软件按“现状”提供，不附带任何明示或暗示的担保；因使用、修改或分发本项目造成的任何直接或间接损失，作者不承担责任。
+
+## 许可证
+
+Copyright (c) 2026 ElegantGeek (Elegant Geek)
+
+本仓库除第三方组件外，原创代码与文档均以 **GNU Affero General Public License v3.0 or later（AGPL-3.0-or-later）** 授权发布，完整条款见根目录 [`LICENSE`](LICENSE)（GNU AGPL v3 全文）。
+
+要点（以 `LICENSE` 全文为准）：
+
+- 你可以自由使用、修改、再分发本项目，但必须保留版权署名与许可声明；
+- **分发修改版或通过本项目提供网络服务**（例如将本模块或其修改版部署为你自己的 MCP 服务供他人使用）时，须以 AGPL-3.0-or-later 开源你修改/分发/运行的完整对应源码，并为用户提供获取源码的方式；
+- 本软件不含任何担保，详见 `LICENSE` 中 Warranty / Liability 条款。
+
+**双授权说明**：如需闭源使用或商业授权（包含但不限于不希望公开修改源码的商业产品、闭源分发、商业服务），请通过 GitHub（[@ElegantGeek](https://github.com/ElegantGeek)）或本仓库 Issues 联系作者另行取得书面商业授权。除此之外不附加任何与 AGPL-3.0-or-later 冲突的额外限制。

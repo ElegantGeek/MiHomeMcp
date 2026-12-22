@@ -1,0 +1,26 @@
+[package]
+name = "eglc"
+version = "0.16.0"
+edition = "2021"
+description = "EGLC: embeddable Rust logging SDK for audit events, diagnostics, framed storage, query, stats and JSONL export."
+license = "AGPL-3.0-or-later"
+authors = ["ElegantGeek"]
+repository = "https://github.com/ElegantGeek/eglc"
+documentation = "https://docs.rs/eglc"
+readme = "README.md"
+keywords = ["logging", "audit", "structured-logging", "jsonl", "embedded"]
+categories = ["development-tools::debugging", "development-tools::testing"]
+exclude = ["meta", "scripts", "RELEASE.md"]
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+log-bridge = ["dep:log"]
+
+[dependencies]
+log = { version = "0.4", optional = true, default-features = false, features = ["std"] }
+
+[package.metadata.docs.rs]
+all-features = true

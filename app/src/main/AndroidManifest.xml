@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- EGM 本地 HTTP 监听需要 INTERNET；不访问任何外部网络 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <queries>
+        <package android:name="com.xiaomi.smarthome" />
+    </queries>
+
+    <application
+        android:name=".MiHomeMcpApp"
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <provider
+            android:name=".MiHomeMcpProvider"
+            android:authorities="com.elegantgeek.mihomemcp.provider"
+            android:exported="true" />
+
+        <receiver
+            android:name=".system.InstallReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.elegantgeek.mihomemcp.action.WAKE" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

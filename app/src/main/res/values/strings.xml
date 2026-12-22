@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">米家 MCP</string>
+    <string name="tile_label">米家 MCP</string>
+</resources>

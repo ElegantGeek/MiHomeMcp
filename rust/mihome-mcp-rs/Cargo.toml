@@ -1,0 +1,26 @@
+[package]
+name = "mihome-eglc-rs"
+version = "1.1.0"
+edition = "2021"
+description = "MiHome MCP logging bridge built on EGLC (Elegant Geek Log Core)"
+license = "AGPL-3.0-or-later"
+
+[lib]
+name = "mihome_eglc"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["jni-bridge"]
+jni-bridge = ["dep:jni"]
+
+[dependencies]
+eglc = { path = "../eglc" }
+jni = { version = "0.21", optional = true }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
