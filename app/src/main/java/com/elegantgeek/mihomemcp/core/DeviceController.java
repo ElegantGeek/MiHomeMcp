@@ -179,18 +179,17 @@ public class DeviceController {
                 r.put("cancelled", true);
                 return r;
             }
-            if (ok) {
+            boolean confirmedFlag = r.optBoolean("confirmed", verified);
+            boolean dispatchedFlag = r.optBoolean("dispatched", ok);
+            boolean confirmedOk = verified && confirmedFlag;
+            if (confirmedOk || dispatchedFlag || ok) {
                 DeviceState st = store.getState(d.id);
                 JSONObject rb = r.optJSONObject("readback");
-                boolean confirmed = r.optBoolean("confirmed", verified);
-                boolean dispatched = r.optBoolean("dispatched", ok);
-                // 只有回读确认（readable && matched）才更新设备状态；仅“已下发”时保留旧状态，不写乐观值。
-                if (verified && confirmed) {
+                if (confirmedOk) {
+                    // 只有 verified && confirmed 才更新状态缓存与新鲜度。
                     st.online = true;
                     st.onlineKnown = true;
                     st.stateKnown = true;
-                }
-                if (verified && confirmed) {
                     if ("on".equals(act)) { st.on = true; st.onKnown = true; }
                     else if ("off".equals(act)) { st.on = false; st.onKnown = true; }
                     else if ("toggle".equals(act)) {
@@ -205,13 +204,22 @@ public class DeviceController {
                     } else if ("colorTemp".equals(act)) {
                         st.colorTemp = actualInt(rb, r, st.colorTemp);
                     }
+                    st.ts = System.currentTimeMillis();
+                    st.error = "";
+                    st.stale = false;
+                    st.source = "live";
+                    st.lastOkTs = st.ts;
+                    st.summary = st.brief();
+                } else {
+                    // 仅“已下发未确认”：保留旧 on/onKnown/亮度等状态、旧 error、旧 ts/lastOkTs，
+                    // 标记 stale 与未确认来源，summary 明确体现“已下发未确认”。
+                    st.stale = true;
+                    st.source = "dispatched";
+                    String oldSummary = st.summary == null ? "" : st.summary.trim();
+                    if (!oldSummary.contains("已下发未确认")) {
+                        st.summary = oldSummary.isEmpty() ? "已下发未确认" : oldSummary + "（已下发未确认）";
+                    }
                 }
-                st.ts = System.currentTimeMillis();
-                st.error = "";
-                st.stale = false;
-                st.source = (verified && confirmed) ? "live" : "dispatched";
-                st.lastOkTs = st.ts;
-                st.summary = st.brief();
                 store.putState(d.id, st);
             }
             String verdict = r.optString("status", verified ? "confirmed" : (ok ? "dispatched" : "failed"));

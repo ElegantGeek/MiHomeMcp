@@ -17,7 +17,9 @@ public class McpControlResult {
     public boolean unsupported = false;
     public String error = "";
     public String action = "";
+    public String api = "";
     public McpStateView state = null;
+    public Map<String, Object> readback = new LinkedHashMap<>();
     public Map<String, Object> extra = new LinkedHashMap<>();
 
     public Map<String, Object> toMap() {
@@ -34,7 +36,9 @@ public class McpControlResult {
         o.put("unsupported", unsupported);
         o.put("error", error);
         o.put("action", action);
+        o.put("api", api);
         if (state != null) o.put("state", state.toMap());
+        o.put("readback", readback);
         o.put("extra", extra);
         return o;
     }

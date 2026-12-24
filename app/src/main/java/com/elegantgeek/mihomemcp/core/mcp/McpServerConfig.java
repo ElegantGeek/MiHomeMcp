@@ -41,7 +41,7 @@ public final class McpServerConfig {
     }
 
     public static boolean bindAll(Context ctx) {
-        return prefs(ctx).getBoolean(KEY_BIND_ALL, true);
+        return prefs(ctx).getBoolean(KEY_BIND_ALL, false);
     }
 
     public static void setBindAll(Context ctx, boolean bindAll) {

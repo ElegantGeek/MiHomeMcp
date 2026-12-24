@@ -1,4 +1,4 @@
-# 米家 MCP（EG-MiHomeMcp）v1.5.1
+# 米家 MCP（EG-MiHomeMcp）v1.5.2
 
 把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
 
@@ -30,8 +30,10 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
   - `getPropertyIid(nameType)` / `getActionIid(nameType)` 定位 `siid/piid/aiid`；
   - `newPropertyParam` / `newActionParam` → `setSpecProperty` / `doAction` 下发；
   - 写入后通过 `getSpecProperties` 长轮询回读确认（`on/off` 总预算 14s、命中即提前返回）：`verified = readable && matched`，`confirmed` 表示已下发且回读一致，`dispatched` 表示已被原生控制器受理下发；返回成功但回读不符时不会当作成功。
-- `on/off` 优先使用能力树原生动作 `turn-on` / `turn-off`，没有动作时才写 `switch` 属性；属性写入返回成功但回读不符/读不到时，回退到原生 `turn-on` / `turn-off` 动作。
+- `on/off` 优先使用能力树原生动作 `turn-on` / `turn-off`，没有动作时才写同服务的开关属性；属性写入返回成功但回读不符/读不到时，回退到同服务的原生 `turn-on` / `turn-off` 动作。
+- **同服务配对解析**：`turn-on` / `turn-off` 与开关属性必须在同一个能力树服务内配对；`is-on` 只有在同服务存在电源动作时才能作为电源属性。无可靠电源属性时（例如电视的 `is-on` 属于 `speaker-mode` 而非 `Television` 电源）`on/off` 只按同服务动作下发，绝不跨服务回退写其他属性；`state()` / `toggle` 使用同一解析逻辑，不再把全局 `is-on` 当设备电源。
 - 已移除 `on/off` 幂等跳过：无论本地状态已知、未知还是已等于目标值，都会真实下发并由回读确认，避免陈旧缓存导致假成功。
+- **已下发未确认不丢诊断**：`ok=false` 但 `dispatched=true`（`status=dispatched`）以非 `isError` 的工具结果返回，保留 `api` / `readback` / `extra` 完整诊断与“已下发但未确认，请勿重复重试”文案；状态缓存仅 `verified && confirmed` 才更新并标 `live`，仅 `dispatched` 时保留旧状态并标 `stale`。
 - **设备与房间**：设备列表来自 `XmPluginHostApi.getDeviceList()`，在线状态取 `getDeviceByDid(did).isOnline`；房间来自 `getRoomAll()`（`RoomStat{id,name,dids}`）；状态属性用 `getPropertyIid(nameType)` 解析。
 - **小爱音箱**：点歌/播放控制/播报复用同一个 `DeviceController` —— 通过设备能力树里的 `execute-text-directive`（执行文本指令）/ `play-text`（播放指定文字）动作交由小爱执行其原生点歌/播放流程，音量写 `volume` 属性。
 - **日志 / 保活**：日志使用 EGLC（纯 Rust 日志 SDK，JNI 加载）；米家宿主进程内使用 EGK 复用米家已有前台服务保活。
@@ -56,7 +58,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 ## 安装（使用 Release APK）
 
 - 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.601）。
-- 安装 `MiHomeMcp-v1.5.1.apk` 后在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 安装 `MiHomeMcp-v1.5.2.apk` 后在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
 - 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
 - 客户端接入示例（Streamable HTTP）：
 

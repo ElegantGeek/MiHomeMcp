@@ -16,6 +16,7 @@ import com.elegantgeek.mihomemcp.core.MiHomeRelay;
 import com.elegantgeek.mihomemcp.core.RelayExecLock;
 import com.elegantgeek.mihomemcp.core.ControlVerdict;
 import com.elegantgeek.mihomemcp.core.OnOffPolicy;
+import com.elegantgeek.mihomemcp.core.PowerCapabilityResolver;
 import com.elegantgeek.mihomemcp.core.ReadbackCheck;
 import com.elegantgeek.mihomemcp.core.ReadbackPoller;
 import com.elegantgeek.mihomemcp.core.RelayOrderGuard;
@@ -679,9 +680,12 @@ public class MiHomeBackendHook {
             return out;
         }
 
-        // 统一走米家原生 DeviceController.getPropertyIid(nameType)，按设备自身能力解析标准 MIoT 语义属性，不按品类/型号分支。
+        // 统一走米家原生 DeviceController 能力树，按设备自身能力解析标准语义属性，不按品类/型号分支。
+        // 开关属性必须使用同服务配对解析，绝不把其他服务的 is-on 当作电源状态。
         Map<String, PropRef> roles = new LinkedHashMap<>();
-        for (String role : new String[]{"switch", "brightness", "colorTemp", "targetTemp", "mode", "temperature", "humidity", "battery"}) {
+        PropRef powerProp = findPowerProp(controller);
+        if (powerProp != null) roles.put("switch", powerProp);
+        for (String role : new String[]{"brightness", "colorTemp", "targetTemp", "mode", "temperature", "humidity", "battery"}) {
             PropRef pr = findPropByNames(controller, role);
             if (pr != null) roles.put(role, pr);
         }
@@ -885,16 +889,38 @@ private static String normalizeAction(String a) {
         }
 
         if ("toggle".equals(action)) {
-            PropRef on = findPropByNames(controller, "switch");
+            // toggle 必须使用与 state()/on/off 相同的同服务配对解析，不能读全局 is-on 猜目标。
+            PropRef on = findPowerProp(controller);
             if (on == null) {
                 out.put("ok", false);
-                out.put("error", "设备能力树没有开关属性");
+                out.put("channel", "mihome");
+                out.put("action", action);
+                out.put("dispatched", false);
+                out.put("confirmed", false);
+                out.put("verified", false);
+                out.put("status", "failed");
+                out.put("error", "设备能力树未提供同服务的可靠开关属性，无法判断 toggle 目标");
+                out.put("api", "DeviceController.getServices");
                 return out;
             }
             Object cur = readValue(ctx, controller, on);
-            boolean target = cur != null ? !truthy(cur) : true;
-            CallResult cr = setSwitchProp(ctx, controller, on.siid, on.piid, target);
-            return finishWithReadback(ctx, out, cr, action, target, controller, on, 0);
+            if (cur == null) {
+                out.put("ok", false);
+                out.put("channel", "mihome");
+                out.put("action", action);
+                out.put("dispatched", false);
+                out.put("confirmed", false);
+                out.put("verified", false);
+                out.put("status", "failed");
+                out.put("error", "无法读取当前开关状态，未执行 toggle");
+                out.put("api", "DeviceController.getSpecProperties");
+                return out;
+            }
+            boolean wantOn = !truthy(cur);
+            JSONObject r = controlOnOff(ctx, out, controller, wantOn ? "on" : "off", wantOn);
+            r.put("action", action);
+            r.put("toggleTarget", wantOn ? "on" : "off");
+            return r;
         }
 
         if ("brightness".equals(action) || "brightness_delta".equals(action) || "colorTemp".equals(action)
@@ -1010,10 +1036,13 @@ private static String normalizeAction(String a) {
      */
     private JSONObject controlOnOff(Context ctx, JSONObject out, Object controller, String action, boolean target) throws Exception {
         final long confirmDeadline = System.currentTimeMillis() + ONOFF_CONFIRM_BUDGET_MS;
-        ActionRef ar = findSpecAction(controller, action);
-        PropRef sw = findPropByNames(controller, "switch");
-        OnOffPolicy.Step first = OnOffPolicy.firstStep(ar != null, sw != null);
-        if (first == OnOffPolicy.Step.NONE) {
+        List<PowerCapabilityResolver.Service> services = readPowerServices(controller);
+        PowerCapabilityResolver.PowerTarget pt = PowerCapabilityResolver.resolveTarget(services, target);
+        ActionRef ar = toActionRef(pt.action);
+        PropRef sw = toPropRef(controller, pt.property);
+        String actionNameType = "on".equals(action) ? "turn-on" : "turn-off";
+        out.put("pairing", pt.reason);
+        if (ar == null && sw == null) {
             out.put("ok", false);
             out.put("channel", "mihome");
             out.put("action", action);
@@ -1021,64 +1050,62 @@ private static String normalizeAction(String a) {
             out.put("confirmed", false);
             out.put("verified", false);
             out.put("status", "failed");
-            out.put("error", "米家控制器未提供开关属性/开关动作");
-            out.put("api", "DeviceController.getPropertyIid/getActionIid");
+            out.put("error", "设备能力树未提供同服务的开关动作或可靠开关属性");
+            out.put("api", "DeviceController.getServices");
             return out;
         }
-        String actionNameType = "on".equals(action) ? "turn-on" : "turn-off";
+        if (ar != null) {
+            out.put("actionSiid", ar.siid);
+            out.put("actionAiid", ar.aiid);
+            out.put("nameType", actionNameType);
+        }
+        if (sw != null) {
+            out.put("siid", sw.siid);
+            out.put("piid", sw.piid);
+        }
         CallResult actionCr = null;
-        if (first == OnOffPolicy.Step.ACTION) {
+        if (ar != null) {
             actionCr = doAction(ctx, controller, ar.siid, ar.aiid, new ArrayList<>());
             if (actionCr.interrupted) return result(out, actionCr, action, target);
             if (actionCr.ok) {
-                if (sw == null) {
-                    // 纯动作设备没有可读开关属性：只能确认“已下发”，不能声称 verified。
-                    out.put("actionSiid", ar.siid);
-                    out.put("actionAiid", ar.aiid);
-                    out.put("nameType", actionNameType);
+                if (sw == null || !sw.readable) {
+                    // 同服务无可读可靠电源属性：只确认“已下发”，绝不跨服务回退写其他属性。
                     return buildVerdictResult(out, action, target, false,
-                            ControlVerdict.dispatchedOnly(true), null, "DeviceController.doAction", ONOFF_CONFIRM_BUDGET_MS);
+                            ControlVerdict.dispatchedOnly(true), null,
+                            "DeviceController.doAction", ONOFF_CONFIRM_BUDGET_MS);
                 }
                 long t1 = sliceTimeout(confirmDeadline, ONOFF_FIRST_SLICE_MS, 3000);
                 ReadbackPoller.Outcome rb = readback(ctx, controller, sw.siid, sw.piid, target, 0, t1);
                 if (rb.verified()) {
-                    out.put("siid", sw.siid);
-                    out.put("piid", sw.piid);
-                    out.put("actionSiid", ar.siid);
-                    out.put("actionAiid", ar.aiid);
-                    out.put("nameType", actionNameType);
                     return buildVerdictResult(out, action, target, true,
                             ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
                             "DeviceController.doAction", t1);
                 }
-                // 动作已下发但回读未确认：若存在可写开关属性，用属性补发同一目标（幂等）。
-                if (OnOffPolicy.fallbackToProperty(true, rb.readable, rb.matched, sw != null)) {
+                // 动作已下发但回读未确认：仅允许用同一服务的可靠属性补发同一目标。
+                if (sw.writable) {
                     CallResult propCr = setSwitchProp(ctx, controller, sw.siid, sw.piid, target);
                     if (propCr.ok) {
                         long t2 = sliceTimeout(confirmDeadline, ONOFF_CONFIRM_BUDGET_MS, 4000);
                         ReadbackPoller.Outcome rb2 = readback(ctx, controller, sw.siid, sw.piid, target, 0, t2);
-                        out.put("siid", sw.siid);
-                        out.put("piid", sw.piid);
-                        out.put("actionSiid", ar.siid);
-                        out.put("actionAiid", ar.aiid);
                         out.put("fallback", "property");
                         return buildVerdictResult(out, action, target, true,
                                 ControlVerdict.withReadback(true, rb2.readable, rb2.matched), rb2,
                                 "DeviceController.setSpecProperty", t2);
                     }
+                    JSONObject res = buildVerdictResult(out, action, target, true,
+                            ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
+                            "DeviceController.doAction", t1);
+                    res.put("fallback", "property-failed");
+                    res.put("fallbackError", propCr.error == null ? "" : propCr.error);
+                    return res;
                 }
-                out.put("siid", sw.siid);
-                out.put("piid", sw.piid);
-                out.put("actionSiid", ar.siid);
-                out.put("actionAiid", ar.aiid);
-                out.put("nameType", actionNameType);
                 return buildVerdictResult(out, action, target, true,
                         ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
                         "DeviceController.doAction", t1);
             }
-            // 动作调用失败：若有开关属性则继续尝试属性路径。
+            // 动作调用失败：仅当同一服务存在可靠可写属性时继续属性路径。
         }
-        if (sw != null) {
+        if (sw != null && sw.writable) {
             CallResult propCr = setSwitchProp(ctx, controller, sw.siid, sw.piid, target);
             if (!propCr.ok) {
                 out.put("siid", sw.siid);
@@ -1093,31 +1120,22 @@ private static String normalizeAction(String a) {
                     : sliceTimeout(confirmDeadline, ONOFF_CONFIRM_BUDGET_MS, 4000);
             ReadbackPoller.Outcome rb = readback(ctx, controller, sw.siid, sw.piid, target, 0, tp1);
             if (rb.verified()) {
-                out.put("siid", sw.siid);
-                out.put("piid", sw.piid);
                 return buildVerdictResult(out, action, target, true,
                         ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
                         "DeviceController.setSpecProperty", tp1);
             }
-            // 属性写入返回成功但回读不符/读不到：必须回退到同一原生控制器的 turn-on / turn-off 动作。
-            if (OnOffPolicy.fallbackToAction(true, rb.readable, rb.matched, ar != null)) {
+            // 属性写入返回成功但回读不符/读不到：同一服务的原生 turn-on / turn-off 动作回退。
+            if (ar != null && OnOffPolicy.fallbackToAction(true, rb.readable, rb.matched, true)) {
                 CallResult ac2 = doAction(ctx, controller, ar.siid, ar.aiid, new ArrayList<>());
                 if (ac2.ok) {
                     long tp2 = sliceTimeout(confirmDeadline, ONOFF_CONFIRM_BUDGET_MS, 4000);
                     ReadbackPoller.Outcome rb2 = readback(ctx, controller, sw.siid, sw.piid, target, 0, tp2);
-                    out.put("siid", sw.siid);
-                    out.put("piid", sw.piid);
-                    out.put("actionSiid", ar.siid);
-                    out.put("actionAiid", ar.aiid);
-                    out.put("nameType", actionNameType);
                     out.put("fallback", "action");
                     return buildVerdictResult(out, action, target, true,
                             ControlVerdict.withReadback(true, rb2.readable, rb2.matched), rb2,
                             "DeviceController.doAction", tp2);
                 }
             }
-            out.put("siid", sw.siid);
-            out.put("piid", sw.piid);
             return buildVerdictResult(out, action, target, true,
                     ControlVerdict.withReadback(true, rb.readable, rb.matched), rb,
                     "DeviceController.setSpecProperty", tp1);
@@ -1183,7 +1201,7 @@ private static String normalizeAction(String a) {
 
     private static String[] nameTypesForRole(String role) {
         switch (role) {
-            case "switch": return new String[]{"on", "is-on", "switch", "power"};
+            case "switch": return new String[]{"on", "switch", "power"};
             case "brightness": return new String[]{"brightness", "bright-level"};
             case "colorTemp": return new String[]{"color-temperature", "color-temp"};
             case "targetTemp": return new String[]{"target-temperature"};
@@ -1369,7 +1387,10 @@ private static String normalizeAction(String a) {
         p.desc = strOf(invokeNoArg(prop, "getDescription"));
         try {
             Object ac = prop.getClass().getMethod("access").invoke(prop);
-            if (ac != null) p.writable = truthy(invokeNoArg(ac, "isWritable"));
+            if (ac != null) {
+                p.writable = truthy(invokeNoArg(ac, "isWritable"));
+                p.readable = truthy(invokeNoArg(ac, "isReadable"));
+            }
         } catch (Throwable ignored) {}
         try {
             Object cv = invokeNoArg(prop, "getConstraintValue");
@@ -1483,6 +1504,7 @@ private static String normalizeAction(String a) {
         String nameType = "";
         String name = "";
         String desc = "";
+        boolean readable = true;
         boolean writable = true;
         double min = Double.NaN;
         double max = Double.NaN;
@@ -1596,6 +1618,97 @@ private static String normalizeAction(String a) {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /** 从 DeviceController.getServices() 读取完整能力树，供纯 Java 同服务电源配对解析。 */
+    private List<PowerCapabilityResolver.Service> readPowerServices(Object controller) {
+        List<PowerCapabilityResolver.Service> out = new ArrayList<>();
+        if (controller == null) return out;
+        try {
+            Iterable<?> services = asIterable(invokeNoArg(controller, "getServices"));
+            if (services == null) return out;
+            for (Object svc : services) {
+                if (svc == null) continue;
+                PowerCapabilityResolver.Service ps = new PowerCapabilityResolver.Service();
+                ps.siid = asInt(invokeNoArg(svc, "getIid"), -1);
+                ps.type = strOf(invokeNoArg(svc, "getType"));
+                ps.name = strOf(invokeNoArg(svc, "getName"));
+                ps.description = strOf(invokeNoArg(svc, "getDescription"));
+                Iterable<?> props = asIterable(invokeNoArg(svc, "getProperties"));
+                if (props != null) {
+                    for (Object prop : props) {
+                        if (prop == null) continue;
+                        int piid = asInt(invokeNoArg(prop, "getIid"), -1);
+                        if (piid <= 0) continue;
+                        PowerCapabilityResolver.Property pp = new PowerCapabilityResolver.Property();
+                        pp.siid = ps.siid;
+                        pp.piid = piid;
+                        pp.type = strOf(invokeNoArg(prop, "getType"));
+                        pp.nameType = strOf(invokeNoArg(prop, "getTypeName"));
+                        pp.name = strOf(invokeNoArg(prop, "getName"));
+                        pp.description = strOf(invokeNoArg(prop, "getDescription"));
+                        boolean readable = true;
+                        boolean writable = true;
+                        try {
+                            Object ac = prop.getClass().getMethod("access").invoke(prop);
+                            if (ac != null) {
+                                readable = truthy(invokeNoArg(ac, "isReadable"));
+                                writable = truthy(invokeNoArg(ac, "isWritable"));
+                            }
+                        } catch (Throwable ignored) {}
+                        pp.readable = readable;
+                        pp.writable = writable;
+                        ps.properties.add(pp);
+                    }
+                }
+                Iterable<?> acts = asIterable(invokeNoArg(svc, "getActions"));
+                if (acts != null) {
+                    for (Object act : acts) {
+                        if (act == null) continue;
+                        int aiid = asInt(invokeNoArg(act, "getIid"), -1);
+                        if (aiid <= 0) continue;
+                        PowerCapabilityResolver.Action pa = new PowerCapabilityResolver.Action();
+                        pa.siid = ps.siid;
+                        pa.aiid = aiid;
+                        pa.type = strOf(invokeNoArg(act, "getType"));
+                        pa.nameType = strOf(invokeNoArg(act, "getTypeName"));
+                        pa.name = strOf(invokeNoArg(act, "getName"));
+                        pa.description = strOf(invokeNoArg(act, "getDescription"));
+                        ps.actions.add(pa);
+                    }
+                }
+                out.add(ps);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private PropRef findPowerProp(Object controller) {
+        List<PowerCapabilityResolver.Service> services = readPowerServices(controller);
+        PowerCapabilityResolver.Property p = PowerCapabilityResolver.resolveStateProperty(services);
+        return toPropRef(controller, p);
+    }
+
+    private PropRef toPropRef(Object controller, PowerCapabilityResolver.Property p) {
+        if (p == null) return null;
+        PropRef pr = new PropRef();
+        pr.siid = p.siid;
+        pr.piid = p.piid;
+        pr.type = p.type == null ? "" : p.type;
+        pr.nameType = p.nameType == null ? "" : p.nameType;
+        pr.name = p.name == null ? "" : p.name;
+        pr.desc = p.description == null ? "" : p.description;
+        pr.readable = p.readable;
+        pr.writable = p.writable;
+        try { return enrichProp(controller, pr); } catch (Throwable ignored) { return pr; }
+    }
+
+    private ActionRef toActionRef(PowerCapabilityResolver.Action a) {
+        if (a == null) return null;
+        ActionRef ar = new ActionRef();
+        ar.siid = a.siid;
+        ar.aiid = a.aiid;
+        return ar;
     }
 
     /** 遍历 DeviceController.getServices() → Service.getActions() 查找 turn-on / turn-off 动作。 */

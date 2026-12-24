@@ -27,7 +27,7 @@ public class GetDeviceStateTool implements McpTool {
         McpStateView st = backend.getState(id);
         Map<String, Object> structured = new LinkedHashMap<>();
         structured.put("state", st.toMap());
-        structured.put("ok", st.online || !st.error.isEmpty());
+        structured.put("ok", st.online && !st.stale && (st.error == null || st.error.isEmpty()));
         String text = st.summary == null || st.summary.isEmpty()
                 ? (st.online ? (st.on ? "已开启" : "已关闭") : "离线")
                 : st.summary;

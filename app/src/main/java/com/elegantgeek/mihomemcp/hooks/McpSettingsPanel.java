@@ -543,7 +543,7 @@ public final class McpSettingsPanel {
     private void render() {
         boolean enabled = cfg.optBoolean("enabled", false);
         boolean running = cfg.optBoolean("running", false);
-        boolean bindAll = cfg.optBoolean("bind_all", true);
+        boolean bindAll = cfg.optBoolean("bind_all", false);
         int port = cfg.optInt("port", McpServerConfig.DEFAULT_PORT);
         swEnable.setChecked(enabled);
         swBindAll.setChecked(bindAll);
@@ -632,7 +632,7 @@ public final class McpSettingsPanel {
         Bundle b = new Bundle();
         b.putInt("port", p);
         b.putBoolean("enabled", cfg.optBoolean("enabled", false));
-        b.putBoolean("bind_all", cfg.optBoolean("bind_all", true));
+        b.putBoolean("bind_all", cfg.optBoolean("bind_all", false));
         applyAsync(b, "端口已保存");
     }
 

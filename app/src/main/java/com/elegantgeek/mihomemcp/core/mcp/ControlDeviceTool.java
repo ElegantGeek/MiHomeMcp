@@ -157,7 +157,24 @@ public class ControlDeviceTool implements McpTool {
         if (r.interrupted) {
             return McpResult.error(McpException.CODE_BACKEND_FAILED, r.error.isEmpty() ? "请求被中断（已取消）" : r.error);
         }
+        // 已下发但未确认：不是真正失败，必须保留完整 structured 诊断且不标记 isError，
+        // 让调用方看到 dispatched=true / status=dispatched 并避免误重试。
         if (!r.ok) {
+            boolean dispatched = r.dispatched || "dispatched".equals(r.status);
+            if (dispatched && !r.confirmed) {
+                structured.put("ok", false);
+                structured.put("dispatched", true);
+                structured.put("confirmed", false);
+                structured.put("verified", r.verified);
+                structured.put("status", "dispatched");
+                String reason = r.error == null ? "" : r.error.trim();
+                String reply = (r.reply == null || r.reply.trim().isEmpty())
+                        ? ("已下发但未确认 " + action)
+                        : r.reply.trim();
+                if (!reason.isEmpty() && !reply.contains(reason)) reply = reply + "：" + reason;
+                reply = reply + "（指令已被米家受理，请勿重复重试；稍后可用 get_device_state 核对状态）";
+                return McpResult.ok(reply, structured);
+            }
             int code = r.error.contains("离线") ? McpException.CODE_DEVICE_OFFLINE : McpException.CODE_BACKEND_FAILED;
             return McpResult.error(code, r.error.isEmpty() ? "控制失败" : r.error);
         }

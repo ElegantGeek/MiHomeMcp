@@ -455,9 +455,14 @@ public class McpProviderBackend implements McpBackend {
         out.action = action;
         // 诊断信息透传（便于调用方/日志区分动作路径、属性回退与回读耗时）
         String apiUsed = r.optString("api", "");
+        out.api = apiUsed;
         if (!apiUsed.isEmpty()) out.extra.put("api", apiUsed);
+        String pairing = r.optString("pairing", "");
+        if (!pairing.isEmpty()) out.extra.put("pairing", pairing);
         String fallback = r.optString("fallback", "");
         if (!fallback.isEmpty()) out.extra.put("fallback", fallback);
+        String fallbackError = r.optString("fallbackError", "");
+        if (!fallbackError.isEmpty()) out.extra.put("fallbackError", fallbackError);
         if (r.has("siid")) out.extra.put("siid", r.optInt("siid", -1));
         if (r.has("piid")) out.extra.put("piid", r.optInt("piid", -1));
         if (r.has("actionSiid")) out.extra.put("actionSiid", r.optInt("actionSiid", -1));
@@ -466,11 +471,21 @@ public class McpProviderBackend implements McpBackend {
         if (!nameType.isEmpty()) out.extra.put("nameType", nameType);
         JSONObject rbDiag = r.optJSONObject("readback");
         if (rbDiag != null) {
+            out.readback.put("expect", rbDiag.optString("expect", ""));
+            out.readback.put("actual", rbDiag.optString("actual", ""));
+            out.readback.put("readable", rbDiag.optBoolean("readable", false));
+            out.readback.put("matched", rbDiag.optBoolean("matched", false));
+            out.readback.put("verified", rbDiag.optBoolean("verified", false));
+            out.readback.put("elapsed_ms", rbDiag.optLong("elapsed_ms", 0));
+            out.readback.put("attempts", rbDiag.optInt("attempts", 0));
+            out.readback.put("raw", rbDiag.optString("raw", ""));
             out.extra.put("readback_readable", rbDiag.optBoolean("readable", false));
             out.extra.put("readback_matched", rbDiag.optBoolean("matched", false));
+            out.extra.put("readback_verified", rbDiag.optBoolean("verified", false));
             out.extra.put("readback_elapsed_ms", rbDiag.optLong("elapsed_ms", 0));
             out.extra.put("readback_attempts", rbDiag.optInt("attempts", 0));
             out.extra.put("readback_actual", rbDiag.optString("actual", ""));
+            out.extra.put("readback_raw", rbDiag.optString("raw", ""));
         }
         JSONObject stateJson = r.optJSONObject("state");
         if (stateJson != null) out.state = stateView(DeviceState.fromJson(stateJson));
@@ -480,6 +495,10 @@ public class McpProviderBackend implements McpBackend {
                 String prefix = out.confirmed ? "已确认" : (out.dispatched ? "已下发（尚未确认）" : "已执行");
                 rpl = prefix + " " + action + " " + d.displayName();
             }
+            out.reply = rpl;
+        } else if (out.dispatched && !out.busy && !out.interrupted && !out.unsupported) {
+            String rpl = r.optString("reply", "");
+            if (rpl.isEmpty()) rpl = "已下发但未确认 " + action + " " + d.displayName();
             out.reply = rpl;
         }
         return out;
