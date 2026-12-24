@@ -234,19 +234,14 @@ public class MiHomeBackendHook {
         if (api == null) {
             return null;
         }
-        // 只从模块 Provider 获取中继 token；不再回退读取米家进程本地 SP（其中是另一份随机 token，会造成校验失败）。
-        String expected = MiHomeRelay.fetchTokenFromProvider(ctx);
-        for (int attempt = 0; attempt < 3 && (expected == null || expected.isEmpty()); attempt++) {
-            sleepQuiet(120);
-            expected = MiHomeRelay.fetchTokenFromProvider(ctx);
-        }
+        // 宿主进程（HTTP MCP 服务）与 Hook 共享米家 files/relay_token；外部模块 Provider 路径也兼容。
         String got = req.optString("token", "");
-        if (expected == null || expected.isEmpty() || !expected.equals(got)) {
+        if (!MiHomeRelay.isTrustedToken(ctx, got)) {
             out.put("ok", false);
             out.put("channel", "mihome");
             out.put("process", currentProcessName());
             out.put("error", "relay token 校验失败");
-            try { Bridge.log(ctx, "relay", "米家后端 token 校验失败: providerToken=" + (expected.isEmpty() ? "空" : "非空")); } catch (Throwable ignored) {}
+            try { Bridge.log(ctx, "relay", "米家后端 token 校验失败"); } catch (Throwable ignored) {}
             return out;
         }
         String method = req.optString("method", "");
@@ -318,6 +313,11 @@ public class MiHomeBackendHook {
             }
             if ("caps".equals(method)) {
                 JSONObject r = capabilities(args);
+                r.put("process", currentProcessName());
+                return r;
+            }
+            if ("props".equals(method)) {
+                JSONObject r = properties(ctx, args);
                 r.put("process", currentProcessName());
                 return r;
             }
@@ -646,6 +646,10 @@ public class MiHomeBackendHook {
         st.put("colorTemp", -1);
         st.put("targetTemp", -1);
         st.put("mode", -1);
+        st.put("playingState", -1);
+        st.put("volume", -1);
+        st.put("mute", false);
+        st.put("muteKnown", false);
         st.put("error", "");
         st.put("ts", System.currentTimeMillis());
         st.put("source", "device_list");
@@ -685,7 +689,8 @@ public class MiHomeBackendHook {
         Map<String, PropRef> roles = new LinkedHashMap<>();
         PropRef powerProp = findPowerProp(controller);
         if (powerProp != null) roles.put("switch", powerProp);
-        for (String role : new String[]{"brightness", "colorTemp", "targetTemp", "mode", "temperature", "humidity", "battery"}) {
+        for (String role : new String[]{"brightness", "colorTemp", "targetTemp", "mode", "temperature", "humidity", "battery",
+                "playing-state", "volume", "mute"}) {
             PropRef pr = findPropByNames(controller, role);
             if (pr != null) roles.put(role, pr);
         }
@@ -714,7 +719,7 @@ public class MiHomeBackendHook {
                 cachedFallback = true;
             }
         }
-        try { Log.d(TAG, "state did=" + did + " roles=" + roles.size() + " ok=" + lr.ok + " cached=" + cachedFallback); } catch (Throwable ignored) {}
+        try { Log.d(TAG, "state did=" + maskId(did) + " roles=" + roles.size() + " ok=" + lr.ok + " cached=" + cachedFallback); } catch (Throwable ignored) {}
         if (!lr.ok) {
             String err = "米家属性读取失败: " + (lr.error == null ? "未知错误" : lr.error);
             out.put("ok", false);
@@ -724,7 +729,7 @@ public class MiHomeBackendHook {
             out.put("error", err);
             out.put("state", st);
             try {
-                Bridge.log(ctx, "relay", "state 失败 did=" + did + " roles=" + roles.keySet() + " err=" + err);
+                Bridge.log(ctx, "relay", "state 失败 did=" + maskId(did) + " roles=" + roles.keySet() + " err=" + err);
             } catch (Throwable ignored) {}
             return out;
         }
@@ -735,6 +740,10 @@ public class MiHomeBackendHook {
         int colorTemp = -1;
         double targetTemp = -1;
         int mode = -1;
+        int playingState = -1;
+        int volume = -1;
+        boolean mute = false;
+        boolean muteKnown = false;
         JSONObject extra = new JSONObject();
         boolean any = false;
 
@@ -770,6 +779,24 @@ public class MiHomeBackendHook {
                 if (iv >= 0) { mode = iv; any = true; }
             }
         }
+        if (lr.values.containsKey("playing-state")) {
+            Object v = lr.values.get("playing-state");
+            if (v != null) {
+                int iv = asInt(v, -1);
+                if (iv >= 0 && iv <= 2) { playingState = iv; any = true; }
+            }
+        }
+        if (lr.values.containsKey("volume")) {
+            Object v = lr.values.get("volume");
+            if (v != null) {
+                int iv = asInt(v, -1);
+                if (iv >= 0) { volume = iv; any = true; }
+            }
+        }
+        if (lr.values.containsKey("mute")) {
+            Object v = lr.values.get("mute");
+            if (v != null) { mute = truthy(v); muteKnown = true; any = true; }
+        }
         try {
             if (lr.values.containsKey("temperature") && lr.values.get("temperature") != null) {
                 double dv = asDouble(lr.values.get("temperature"), Double.NaN);
@@ -789,7 +816,14 @@ public class MiHomeBackendHook {
         if (!any) {
             summary = "在线 · 状态未获取";
         } else {
-            StringBuilder sb = new StringBuilder(onKnown ? (on ? "已开启" : "已关闭") : "在线");
+            String ps = playingStateText(playingState);
+            StringBuilder sb = new StringBuilder();
+            if (onKnown) sb.append(on ? "已开启" : "已关闭");
+            else if (!ps.isEmpty()) sb.append(ps);
+            else sb.append("在线");
+            if (onKnown && !ps.isEmpty()) sb.append(" · ").append(ps);
+            if (volume >= 0) sb.append(" · 音量 ").append(volume).append("%");
+            if (muteKnown) sb.append(mute ? " · 已静音" : " · 未静音");
             if (brightness > 0) sb.append(" · 亮度 ").append(brightness).append("%");
             if (targetTemp > 0) sb.append(" · 目标 ").append(fmtTemp(targetTemp)).append("℃");
             if (colorTemp > 0) sb.append(" · 色温 ").append(colorTemp);
@@ -806,6 +840,10 @@ public class MiHomeBackendHook {
         st.put("colorTemp", colorTemp);
         st.put("targetTemp", targetTemp);
         st.put("mode", mode);
+        st.put("playingState", playingState);
+        st.put("volume", volume);
+        st.put("mute", mute);
+        st.put("muteKnown", muteKnown);
         st.put("extra", extra);
         st.put("summary", summary);
         st.put("source", cachedFallback ? "shadow" : "live");
@@ -823,6 +861,205 @@ public class MiHomeBackendHook {
         out.put("stateKnown", any);
         out.put("summary", summary);
         out.put("state", st);
+        return out;
+    }
+
+    private static String maskId(String id) {
+        if (id == null || id.isEmpty()) return "";
+        if (id.length() <= 4) return "***";
+        return id.substring(0, 2) + "***" + id.substring(id.length() - 2);
+    }
+
+    private static boolean isSensitiveProp(String nameType, String type) {
+        String s = ((nameType == null ? "" : nameType) + " " + (type == null ? "" : type)).toLowerCase(Locale.ROOT);
+        return s.contains("serial") || s.contains("mac") || s.contains("ssid") || s.contains("uuid")
+                || s.contains("token") || s.contains("account") || s.contains("latitude") || s.contains("longitude");
+    }
+
+    private static String playingStateText(int ps) {
+        if (ps == 1) return "正在播放";
+        if (ps == 2) return "已暂停";
+        if (ps == 0) return "已停止";
+        return "";
+    }
+
+    /**
+     * 通用属性实时读取：枚举 DeviceController 能力树的任意属性（按 nameType/type/名称或 siid+piid 筛选），
+     * 通过 getSpecProperties 实时读取；不按设备型号/品类写死。蓝牙/弱网失败时允许本地属性缓存兜底并标明 stale。
+     */
+    private JSONObject properties(Context ctx, JSONObject args) throws Exception {
+        JSONObject out = new JSONObject();
+        out.put("channel", "mihome");
+        String did = didFromArgs(args);
+        Object api = hostApi();
+        if (api == null) throw new Exception("XmPluginHostApi 尚未初始化");
+        Object controller = getSpecController(api, did);
+        if (controller == null) {
+            out.put("ok", false);
+            out.put("did", did);
+            out.put("error", "米家原生 DeviceController 不可用（控制器未就绪）");
+            return out;
+        }
+        List<String> wanted = new ArrayList<>();
+        Object namesObj = args.opt("names");
+        if (namesObj instanceof JSONArray) {
+            JSONArray ja = (JSONArray) namesObj;
+            for (int i = 0; i < ja.length(); i++) {
+                String w = ja.optString(i, "").trim();
+                if (!w.isEmpty()) wanted.add(w);
+            }
+        } else if (namesObj != null) {
+            String ns = String.valueOf(namesObj).trim();
+            if (!ns.isEmpty()) {
+                for (String part : ns.split("[,，\\s]+")) {
+                    if (!part.trim().isEmpty()) wanted.add(part.trim());
+                }
+            }
+        }
+        int filterSiid = args.optInt("siid", -1);
+        int filterPiid = args.optInt("piid", -1);
+        boolean includeSensitive = args.optBoolean("includeSensitive", false);
+        boolean exactPair = filterSiid > 0 && filterPiid > 0;
+        Map<String, String> wantedLower = new LinkedHashMap<>();
+        for (String w : wanted) wantedLower.put(w.toLowerCase(Locale.ROOT), w);
+        java.util.Set<String> foundWanted = new java.util.LinkedHashSet<>();
+
+        Map<String, PropRef> roles = new LinkedHashMap<>();
+        Map<String, JSONObject> metaByKey = new LinkedHashMap<>();
+        try {
+            Iterable<?> services = asIterable(invokeNoArg(controller, "getServices"));
+            if (services != null) {
+                for (Object svc : services) {
+                    if (svc == null) continue;
+                    int siid = asInt(invokeNoArg(svc, "getIid"), -1);
+                    if (siid <= 0) continue;
+                    if (exactPair && siid != filterSiid) continue;
+                    Iterable<?> props = asIterable(invokeNoArg(svc, "getProperties"));
+                    if (props == null) continue;
+                    for (Object prop : props) {
+                        if (prop == null) continue;
+                        int piid = asInt(invokeNoArg(prop, "getIid"), -1);
+                        if (piid <= 0) continue;
+                        if (exactPair && piid != filterPiid) continue;
+                        JSONObject pj = propJson(prop, siid);
+                        if (pj == null) continue;
+                        String nt = pj.optString("nameType", "");
+                        String typ = pj.optString("type", "");
+                        String nm = pj.optString("name", "");
+                        String desc = pj.optString("description", "");
+                        JSONObject access = pj.optJSONObject("access");
+                        boolean readable = access == null || access.optBoolean("readable", true);
+                        String key = siid + ":" + piid;
+                        if (!wantedLower.isEmpty()) {
+                            boolean match = false;
+                            String[] cand = new String[]{nt, typ, nm, desc, key};
+                            for (String w : wantedLower.keySet()) {
+                                for (String c : cand) {
+                                    if (c != null && !c.isEmpty() && w.equalsIgnoreCase(c)) {
+                                        match = true;
+                                        foundWanted.add(w);
+                                        break;
+                                    }
+                                }
+                                if (match) break;
+                            }
+                            if (!match) continue;
+                        } else if (!readable) {
+                            continue;
+                        }
+                        pj.put("readable", readable);
+                        pj.put("key", key);
+                        if (!readable) {
+                            pj.put("value", JSONObject.NULL);
+                            pj.put("available", false);
+                            pj.put("note", "属性不可读");
+                        }
+                        metaByKey.put(key, pj);
+                        if (readable) {
+                            PropRef pr = new PropRef();
+                            pr.siid = siid;
+                            pr.piid = piid;
+                            roles.put(key, pr);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            out.put("ok", false);
+            out.put("did", did);
+            out.put("error", "枚举设备属性失败: " + (t.getMessage() == null ? t.toString() : t.getMessage()));
+            return out;
+        }
+        if (exactPair && metaByKey.isEmpty()) {
+            out.put("ok", false);
+            out.put("did", did);
+            out.put("error", "设备能力树中没有属性 " + filterSiid + "/" + filterPiid);
+            return out;
+        }
+        List<String> missing = new ArrayList<>();
+        for (Map.Entry<String, String> e : wantedLower.entrySet()) {
+            if (!foundWanted.contains(e.getKey())) missing.add(e.getValue());
+        }
+
+        LiveRead lr = new LiveRead();
+        boolean cachedFallback = false;
+        if (!roles.isEmpty()) {
+            lr = liveRead(ctx, controller, roles, wanted.isEmpty() ? 6500 : 4500);
+            if ((!lr.ok || lr.values.isEmpty())) {
+                Map<String, Object> cached = readDevicePropCache(api, did, roles);
+                if (!cached.isEmpty()) {
+                    lr.ok = true;
+                    lr.values.putAll(cached);
+                    cachedFallback = true;
+                }
+            }
+            if (!lr.ok) {
+                out.put("ok", false);
+                out.put("did", did);
+                out.put("error", "属性读取失败: " + (lr.error == null ? "未知错误" : lr.error));
+                out.put("count", metaByKey.size());
+                return out;
+            }
+        }
+
+        JSONArray items = new JSONArray();
+        int valueCount = 0;
+        int redactedCount = 0;
+        for (Map.Entry<String, JSONObject> e : metaByKey.entrySet()) {
+            JSONObject pj = e.getValue();
+            if (roles.containsKey(e.getKey())) {
+                Object v = lr.values.get(e.getKey());
+                boolean has = v != null;
+                if (has) {
+                    if (!includeSensitive && isSensitiveProp(pj.optString("nameType", ""), pj.optString("type", ""))) {
+                        pj.put("value", "[redacted]");
+                        pj.put("redacted", true);
+                        redactedCount++;
+                    } else {
+                        pj.put("value", v);
+                    }
+                    pj.put("available", true);
+                    valueCount++;
+                } else {
+                    pj.put("value", JSONObject.NULL);
+                    pj.put("available", false);
+                }
+            }
+            items.put(pj);
+        }
+        out.put("ok", true);
+        out.put("did", did);
+        out.put("api", "DeviceController.getSpecProperties");
+        out.put("source", cachedFallback ? "shadow" : "live");
+        out.put("stale", cachedFallback);
+        out.put("count", items.length());
+        out.put("valueCount", valueCount);
+        out.put("redactedCount", redactedCount);
+        out.put("properties", items);
+        out.put("missing", new JSONArray(missing));
+        if (items.length() > 0 && valueCount == 0) {
+            out.put("note", "已枚举到属性，但本次实时读取未返回值");
+        }
         return out;
     }
 
@@ -2505,6 +2742,33 @@ private static String normalizeAction(String a) {
             out.put("aiid", ar.aiid);
             out.put("instruction", text);
             if ("play_song".equals(action)) out.put("message", "已通过小爱原生控制器点歌: " + text);
+            // play/pause/stop/play_song 的最终效果可用原生 playing-state 属性回读确认（不依赖型号）。
+            int expectState = -1;
+            if ("play".equals(action) || "play_song".equals(action) || "play_music".equals(action)) expectState = 1;
+            else if ("pause".equals(action)) expectState = 2;
+            else if ("stop".equals(action)) expectState = 0;
+            if (expectState >= 0) {
+                PropRef ps = findPropByNameType(controller, "playing-state");
+                if (ps != null) {
+                    ReadbackPoller.Outcome rb = readback(ctx, controller, ps.siid, ps.piid, expectState, 0, 2500);
+                    JSONObject diag = new JSONObject();
+                    diag.put("expect", String.valueOf(expectState));
+                    diag.put("actual", rb.actualText);
+                    diag.put("readable", rb.readable);
+                    diag.put("matched", rb.matched);
+                    diag.put("verified", rb.verified());
+                    diag.put("elapsed_ms", rb.elapsedMs);
+                    diag.put("attempts", rb.attempts);
+                    diag.put("raw", rb.raw);
+                    out.put("readback", diag);
+                    if (rb.verified()) {
+                        out.put("confirmed", true);
+                        out.put("verified", true);
+                        out.put("status", "confirmed");
+                        out.put("message", "已确认播放状态: " + playingStateText(expectState));
+                    }
+                }
+            }
         } else {
             out.put("error", cr.error == null ? "小爱音箱执行失败" : cr.error);
         }

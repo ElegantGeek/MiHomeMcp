@@ -44,7 +44,7 @@ public class McpRegistry {
         return out;
     }
 
-    /** v4.0.0 内置 8 个工具。 */
+    /** 内置米家原生工具（11 个，另有 2 个 EGM 服务诊断工具）。 */
     public static McpRegistry defaultRegistry() {
         McpRegistry r = new McpRegistry();
         r.register(new ListDevicesTool());
@@ -56,6 +56,7 @@ public class McpRegistry {
         r.register(new RefreshDevicesTool());
         r.register(new ListSensorsTool());
         r.register(new GetDeviceCapabilitiesTool());
+        r.register(new GetDevicePropertiesTool());
         r.register(new SpeakerControlTool());
         return r;
     }

@@ -39,7 +39,7 @@ public class EgmTools {
     }
 
     @EgmTool(name = "get_device_state", title = "查询设备状态",
-            description = "按设备 id 查询在线/开关、亮度、色温、温度、模式等状态。",
+            description = "按设备 id 查询在线/开关/亮度/色温/温度/模式，以及小爱音箱播放状态/音量/静音等状态。",
             readOnly = true, idempotent = true)
     public Map<String, Object> getDeviceState(
             @EgmToolParam(description = "设备 id（必填）") String id) {
@@ -88,6 +88,24 @@ public class EgmTools {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", id);
         return run("get_device_capabilities", m);
+    }
+
+    @EgmTool(name = "get_device_properties", title = "读取设备任意属性",
+            description = "实时读取设备原生 DeviceController 能力树中任意可读属性；names 传逗号分隔的属性名（留空读取全部），或用 siid+piid 精确读取。",
+            readOnly = true, idempotent = true)
+    public Map<String, Object> getDeviceProperties(
+            @EgmToolParam(description = "设备 id 或唯一设备名（必填）") String id,
+            @EgmToolParam(description = "属性 nameType/type，逗号分隔（可选）", required = false) String names,
+            @EgmToolParam(description = "MIoT 服务 id（可选，与 piid 成对）", required = false) Double siid,
+            @EgmToolParam(description = "MIoT 属性 id（可选，与 siid 成对）", required = false) Double piid,
+            @EgmToolParam(description = "是否返回敏感标识原值（默认 false 脱敏）", required = false) Boolean includeSensitive) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        if (names != null && !names.trim().isEmpty()) m.put("names", names);
+        if (siid != null) m.put("siid", siid.intValue());
+        if (piid != null) m.put("piid", piid.intValue());
+        if (includeSensitive != null) m.put("includeSensitive", includeSensitive);
+        return run("get_device_properties", m);
     }
 
     @EgmTool(name = "speaker_control", title = "小爱音箱控制",

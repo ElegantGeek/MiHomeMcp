@@ -9,6 +9,12 @@ import android.os.ResultReceiver;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -48,11 +54,12 @@ public final class MiHomeRelay {
     private static final String SEQ_PREFS = "relay_seq";
 
     /** 幂等 method：超时后可安全重试 1 次；control 等非幂等动作不重试。 */
-    private static final Set<String> IDEMPOTENT = new HashSet<>(Arrays.asList("ping", "list", "state", "refresh", "rooms", "caps"));
+    private static final Set<String> IDEMPOTENT = new HashSet<>(Arrays.asList("ping", "list", "state", "refresh", "rooms", "caps", "props"));
 
     /** 米家原生房间列表 / 能力树 / 小爱音箱控制器（mico SDK 远端调用）的超时预算。 */
     public static final long ROOMS_TIMEOUT = 8000;
     public static final long CAPS_TIMEOUT = 8000;
+    public static final long PROPS_TIMEOUT = 10000;
     public static final long SPEAKER_TIMEOUT = 20000;
 
     /** 最近一次中继成功回包时刻（epoch ms），用于就绪新鲜度判定。 */
@@ -60,15 +67,86 @@ public final class MiHomeRelay {
 
     private MiHomeRelay() {}
 
-    public static synchronized String token(Context ctx) {
+    private static final String TOKEN_FILE = "relay_token";
+
+    /**
+     * 中继 token 使用宿主/files 下的独立文件，并通过跨进程文件锁保证同一 App 的多个进程
+     * （主进程 / plugin0 等）拿到同一个值；不再依赖多进程缓存不一致的 SharedPreferences。
+     */
+    public static String token(Context ctx) {
         if (ctx == null) return "";
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String t = sp.getString(KEY_TOKEN, "");
-        if (t == null || t.isEmpty()) {
-            t = UUID.randomUUID().toString().replace("-", "");
-            sp.edit().putString(KEY_TOKEN, t).apply();
+        File dir = ctx.getApplicationContext().getFilesDir();
+        if (dir == null) return "";
+        File file = new File(dir, TOKEN_FILE);
+        String existing = readTokenFile(file);
+        if (existing.length() >= 16) return existing;
+        File lockFile = new File(dir, TOKEN_FILE + ".lock");
+        synchronized (MiHomeRelay.class) {
+            existing = readTokenFile(file);
+            if (existing.length() >= 16) return existing;
+            try (RandomAccessFile raf = new RandomAccessFile(lockFile, "rw");
+                 FileChannel ch = raf.getChannel();
+                 FileLock ignored = ch.lock()) {
+                existing = readTokenFile(file);
+                if (existing.length() >= 16) return existing;
+                String t = UUID.randomUUID().toString().replace("-", "");
+                File tmp = new File(dir, TOKEN_FILE + ".tmp." + UUID.randomUUID().toString().replace("-", ""));
+                try (FileOutputStream fo = new FileOutputStream(tmp)) {
+                    fo.write(t.getBytes(StandardCharsets.UTF_8));
+                    fo.flush();
+                    fo.getFD().sync();
+                }
+                if (!tmp.renameTo(file)) {
+                    try (FileOutputStream fo = new FileOutputStream(file, false)) {
+                        fo.write(t.getBytes(StandardCharsets.UTF_8));
+                        fo.flush();
+                        fo.getFD().sync();
+                    } finally {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.delete();
+                    }
+                }
+                return t;
+            } catch (Throwable ignored) {
+                // 文件系统异常时退回 SharedPreferences（仅同进程兜底，不改变主路径行为）。
+                SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String v = sp.getString(KEY_TOKEN, "");
+                if (v == null || v.length() < 16) {
+                    v = UUID.randomUUID().toString().replace("-", "");
+                    sp.edit().putString(KEY_TOKEN, v).commit();
+                }
+                return v;
+            }
         }
-        return t;
+    }
+
+    private static String readTokenFile(File f) {
+        try {
+            if (f == null || !f.isFile() || f.length() <= 0 || f.length() > 256) return "";
+            byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
+            return new String(b, StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Hook 侧校验广播 token：优先接受宿主进程自己的中继 token（HTTP MCP 服务与 Hook 同属米家 UID），
+     * 兼容外部模块经 Provider 发起时携带的模块 token；两条路径都不再强依赖 Provider 可解析。
+     */
+    public static boolean isTrustedToken(Context ctx, String got) {
+        if (got == null || got.isEmpty()) return false;
+        try {
+            String own = token(ctx);
+            if (!own.isEmpty() && own.equals(got)) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            String provider = fetchTokenFromProvider(ctx);
+            return provider != null && !provider.isEmpty() && provider.equals(got);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** 供米家进程校验广播来源：只允许能调用本模块 Provider 的调用方拿到 token。 */
@@ -314,7 +392,12 @@ public final class MiHomeRelay {
         return request(ctx, "caps", args == null ? new JSONObject() : args, CAPS_TIMEOUT);
     }
 
-    /** 小爱音箱原生控制器（米家内嵌小爱 SDK mico）：搜索点歌/播放控制/音量/TTS。 */
+    /** 通用设备属性实时读取：hook 侧 DeviceController.getSpecProperties 按能力树读取任意属性。 */
+    public static JSONObject properties(Context ctx, JSONObject args) {
+        return request(ctx, "props", args == null ? new JSONObject() : args, PROPS_TIMEOUT);
+    }
+
+    /** 小爱音箱原生控制器（米家内嵌小爱能力）：播放控制/音量/TTS。 */
     public static JSONObject speaker(Context ctx, JSONObject args) {
         return request(ctx, "speaker", args == null ? new JSONObject() : args, SPEAKER_TIMEOUT);
     }

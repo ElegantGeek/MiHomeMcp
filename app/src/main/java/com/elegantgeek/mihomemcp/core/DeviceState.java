@@ -15,6 +15,12 @@ public class DeviceState {
     public int colorTemp = -1;    // 色温（设备原始单位），-1 未知
     public double targetTemp = -1; // ℃，-1 未知
     public int mode = -1;
+    /** 播放状态：0 停止、1 播放中、2 暂停；-1 未知（通用能力属性 playing-state）。 */
+    public int playingState = -1;
+    /** 音量 0..100，-1 未知。 */
+    public int volume = -1;
+    public boolean mute = false;
+    public boolean muteKnown = false;
     public String error = "";
     public long ts = 0;
     public String summary = "待连接";
@@ -32,7 +38,13 @@ public class DeviceState {
             return (error != null && !error.isEmpty()) ? ("离线 · " + error) : "离线";
         }
         if (!stateKnown) return "在线 · 状态未获取";
-        StringBuilder sb = new StringBuilder(onKnown ? (on ? "已开启" : "已关闭") : "在线");
+        StringBuilder sb = new StringBuilder();
+        if (onKnown) sb.append(on ? "已开启" : "已关闭");
+        else if (playingState >= 0) sb.append(playingStateText());
+        else sb.append("在线");
+        if (onKnown && playingState >= 0) sb.append(" · ").append(playingStateText());
+        if (volume >= 0) sb.append(" · 音量 ").append(volume).append("%");
+        if (muteKnown) sb.append(mute ? " · 已静音" : " · 未静音");
         if (brightness > 0) sb.append(" · 亮度 ").append(brightness).append("%");
         if (targetTemp > 0) sb.append(" · 目标 ").append(targetTemp).append("℃");
         if (colorTemp > 0) sb.append(" · 色温 ").append(colorTemp);
@@ -42,6 +54,13 @@ public class DeviceState {
             if (extra.has("battery")) sb.append(" · 电量 ").append(extra.optInt("battery", 0)).append("%");
         }
         return sb.toString();
+    }
+
+    public String playingStateText() {
+        if (playingState == 1) return "正在播放";
+        if (playingState == 2) return "已暂停";
+        if (playingState == 0) return "已停止";
+        return "";
     }
 
     public JSONObject toJson() {
@@ -56,6 +75,10 @@ public class DeviceState {
             o.put("colorTemp", colorTemp);
             o.put("targetTemp", targetTemp);
             o.put("mode", mode);
+            o.put("playingState", playingState);
+            o.put("volume", volume);
+            o.put("mute", mute);
+            o.put("muteKnown", muteKnown);
             o.put("error", error == null ? "" : error);
             o.put("ts", ts);
             o.put("summary", summary == null ? brief() : summary);
@@ -80,6 +103,10 @@ public class DeviceState {
         s.colorTemp = o.optInt("colorTemp", -1);
         s.targetTemp = o.optDouble("targetTemp", -1);
         s.mode = o.optInt("mode", -1);
+        s.playingState = o.optInt("playingState", -1);
+        s.volume = o.optInt("volume", -1);
+        s.mute = o.optBoolean("mute", false);
+        s.muteKnown = o.optBoolean("muteKnown", false);
         s.error = o.optString("error", "");
         s.ts = o.optLong("ts", 0);
         s.summary = o.optString("summary", "");

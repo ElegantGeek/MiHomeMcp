@@ -14,6 +14,12 @@ public class McpStateView {
     public int colorTemp = -1;
     public double targetTemp = -1;
     public int mode = -1;
+    public int playingState = -1;
+    public String playingStateName = "";
+    public int volume = -1;
+    public boolean mute = false;
+    public boolean muteKnown = false;
+    public Map<String, Object> extra = new LinkedHashMap<>();
     public String summary = "";
     public String error = "";
     public boolean stale = false;
@@ -31,6 +37,12 @@ public class McpStateView {
         o.put("colorTemp", colorTemp);
         o.put("targetTemp", targetTemp);
         o.put("mode", mode);
+        o.put("playingState", playingState);
+        o.put("playingStateName", playingStateName);
+        o.put("volume", volume);
+        o.put("mute", mute);
+        o.put("muteKnown", muteKnown);
+        o.put("extra", extra);
         o.put("summary", summary);
         o.put("error", error);
         o.put("stale", stale);

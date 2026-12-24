@@ -191,7 +191,42 @@ public class McpProviderBackend implements McpBackend {
         return new java.util.LinkedHashMap<>();
     }
 
-    /** 小爱音箱统一原生控制器（mico SDK）：play_song/play/pause/stop/next/prev/toggle/set_volume/tts。 */
+    @Override
+    public Map<String, Object> properties(String id, Map<String, Object> args) throws McpException {
+        MiDevice d = resolveDevice(id, true);
+        if (d == null) throw new McpException(McpException.CODE_DEVICE_NOT_FOUND, "设备不存在: " + id);
+        JSONObject a = new JSONObject();
+        try {
+            a.put("device", d.toJson());
+            a.put("did", d.id);
+            if (args != null) {
+                Object names = args.get("names");
+                if (names instanceof List) {
+                    JSONArray arr = new JSONArray();
+                    for (Object o : (List<?>) names) if (o != null) arr.put(String.valueOf(o));
+                    if (arr.length() > 0) a.put("names", arr);
+                } else if (names != null && !String.valueOf(names).trim().isEmpty()) {
+                    a.put("names", String.valueOf(names));
+                }
+                if (args.get("siid") != null) a.put("siid", toInt(args.get("siid")));
+                if (args.get("piid") != null) a.put("piid", toInt(args.get("piid")));
+                if (Boolean.TRUE.equals(args.get("includeSensitive"))) a.put("includeSensitive", true);
+            }
+        } catch (Throwable ignored) {}
+        JSONObject r = MiHomeRelay.properties(ctx, a);
+        if (!r.optBoolean("ok", false)) {
+            throw new McpException(McpException.CODE_BACKEND_FAILED,
+                    r.optString("error", "读取设备属性失败"));
+        }
+        Object parsed = MiniJson.parse(r.toString());
+        if (parsed instanceof Map) {
+            @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) parsed;
+            return m;
+        }
+        return new java.util.LinkedHashMap<>();
+    }
+
+    /** 小爱音箱统一原生控制器（米家内嵌小爱能力）：play_song/play/pause/stop/next/prev/toggle/set_volume/tts。 */
     @Override
     public McpControlResult speaker(String id, String action, Map<String, Object> args) throws McpException {
         MiDevice d = resolveDevice(id, true);
@@ -265,6 +300,16 @@ public class McpProviderBackend implements McpBackend {
         s.colorTemp = st.colorTemp;
         s.targetTemp = st.targetTemp;
         s.mode = st.mode;
+        s.playingState = st.playingState;
+        s.playingStateName = st.playingStateText();
+        s.volume = st.volume;
+        s.mute = st.mute;
+        s.muteKnown = st.muteKnown;
+        if (st.extra != null) {
+            Object parsed = MiniJson.parse(st.extra.toString());
+            Map<String, Object> em = MiniJson.asMap(parsed);
+            if (em != null) s.extra.putAll(em);
+        }
         s.summary = st.summary == null ? "" : st.summary;
         s.error = st.error == null ? "" : st.error;
         s.stale = st.stale;
@@ -380,6 +425,8 @@ public class McpProviderBackend implements McpBackend {
         int total = all.size();
         AtomicInteger online = new AtomicInteger(0);
         AtomicInteger done = new AtomicInteger(0);
+        AtomicInteger failed = new AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicReference<String> firstError = new java.util.concurrent.atomic.AtomicReference<>("");
         int threads = Math.min(6, Math.max(1, total));
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         CountDownLatch latch = new CountDownLatch(total);
@@ -387,8 +434,17 @@ public class McpProviderBackend implements McpBackend {
             pool.execute(() -> {
                 try {
                     DeviceState st = new DeviceController(ctx).refresh(d);
-                    if (st != null && st.online) online.incrementAndGet();
-                } catch (Throwable ignored) {
+                    boolean bad = st == null || st.stale || (st.error != null && !st.error.isEmpty());
+                    if (bad) {
+                        failed.incrementAndGet();
+                        String err = st == null ? "空状态" : (st.error == null || st.error.isEmpty() ? "状态已过期" : st.error);
+                        firstError.compareAndSet("", err);
+                    } else if (st.online) {
+                        online.incrementAndGet();
+                    }
+                } catch (Throwable t) {
+                    failed.incrementAndGet();
+                    firstError.compareAndSet("", t.getMessage() == null ? t.toString() : t.getMessage());
                 } finally {
                     done.incrementAndGet();
                     latch.countDown();
@@ -402,11 +458,28 @@ public class McpProviderBackend implements McpBackend {
         } finally {
             pool.shutdownNow();
         }
-        r.ok = true;
         r.action = "refresh";
-        r.reply = "已刷新 " + done.get() + "/" + total + " 台设备，在线 " + online.get() + " 台";
+        int doneCount = done.get();
+        int failedCount = failed.get();
+        int okCount = Math.max(0, doneCount - failedCount);
+        boolean partial = failedCount > 0 && okCount > 0;
+        r.ok = total > 0 && (failedCount == 0 || partial);
+        if (total == 0) {
+            r.error = "没有可刷新的设备";
+        } else if (failedCount == total) {
+            r.ok = false;
+            r.error = "刷新失败 " + failedCount + "/" + total + " 台：" + firstError.get();
+        } else if (partial) {
+            r.extra.put("partial", true);
+            r.extra.put("warning", failedCount + " 台失败：" + firstError.get());
+        }
+        r.reply = "刷新完成 " + doneCount + "/" + total + "，成功 " + okCount
+                + "，失败 " + failedCount + "，在线 " + online.get()
+                + (partial ? "（部分设备失败：" + firstError.get() + "）" : "");
         r.extra.put("total", total);
-        r.extra.put("refreshed", done.get());
+        r.extra.put("refreshed", doneCount);
+        r.extra.put("succeeded", okCount);
+        r.extra.put("failed", failedCount);
         r.extra.put("online", online.get());
         return r;
     }

@@ -38,10 +38,6 @@ public final class MiHomeSettingsEntry {
     private static final String TAG = "EgMiMcp-Entry";
     private static final String FRAG_CLASS = "com.xiaomi.smarthome.miio.page.SettingMainPageV2";
     private static final String ITEM_CLASS = "com.xiaomi.smarthome.miio.page.ItemOptionView";
-    /** 设置页最后一张卡片内的 ItemOptionView 竖直容器（来自基线 11.11.601 布局 r/a2/b3a.xml）。 */
-    private static final int ID_ITEM_CONTAINER = 0x7f0b1916;
-    /** 设置页内容根 LinearLayout（占位兜底：若找不到上面容器就放到整页底部）。 */
-    private static final int ID_PAGE_LIST = 0x7f0b134d;
     private static final String TAG_INJECTED = "eg_mcp_entry";
 
     private static final int ACCENT = 0xFF00A862;
@@ -142,15 +138,9 @@ public final class MiHomeSettingsEntry {
             Object[] anchor = findRowAndParent(root, ANCHOR_TITLE);
             ViewGroup container = anchor == null ? null : (ViewGroup) anchor[0];
             int insertIndex = anchor == null ? -1 : (Integer) anchor[1];
-            // 2) 兜底：设置页最后一张卡片容器 / 整页根布局
+            // 2) 兜底：按控件类型动态找包含多行 ItemOptionView 的卡片容器，不依赖会随版本变化的资源 id。
             if (container == null) {
-                View c = root.findViewById(ID_ITEM_CONTAINER);
-                if (c instanceof LinearLayout) container = (ViewGroup) c;
-                insertIndex = -1;
-            }
-            if (container == null) {
-                View page = root.findViewById(ID_PAGE_LIST);
-                if (page instanceof LinearLayout) container = (ViewGroup) page;
+                container = findCardContainer(root);
                 insertIndex = -1;
             }
             if (container == null) {
@@ -196,6 +186,31 @@ public final class MiHomeSettingsEntry {
     }
 
     private static final String ANCHOR_TITLE = "更多设置";
+
+    /** 动态查找设置页里包含至少两个 ItemOptionView 行的卡片容器（取最后一个命中）。 */
+    private static ViewGroup findCardContainer(View root) {
+        final ViewGroup[] found = new ViewGroup[1];
+        collectCardContainers(root, found);
+        return found[0];
+    }
+
+    private static void collectCardContainers(View v, ViewGroup[] found) {
+        if (!(v instanceof ViewGroup)) return;
+        ViewGroup g = (ViewGroup) v;
+        if (g instanceof LinearLayout && countOptionRows(g) >= 2) found[0] = g;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            collectCardContainers(g.getChildAt(i), found);
+        }
+    }
+
+    private static int countOptionRows(ViewGroup g) {
+        int n = 0;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c != null && c.getClass().getName().contains("ItemOptionView")) n++;
+        }
+        return n;
+    }
 
     /**
      * 在视图树中找到文本为「更多设置」的那一行，返回 { 所在卡片容器, 插入下标(该行之后) }。

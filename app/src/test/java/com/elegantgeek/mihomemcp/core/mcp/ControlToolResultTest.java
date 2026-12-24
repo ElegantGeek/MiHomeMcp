@@ -30,6 +30,7 @@ public class ControlToolResultTest {
         @Override public McpControlResult refreshDevices() { return new McpControlResult(); }
         @Override public List<McpSensorView> listSensors(String room) { return Collections.emptyList(); }
         @Override public Map<String, Object> capabilities(String id) { return new LinkedHashMap<>(); }
+        @Override public Map<String, Object> properties(String id, Map<String, Object> args) { return new LinkedHashMap<>(); }
         @Override public McpControlResult speaker(String id, String action, Map<String, Object> args) { return new McpControlResult(); }
     }
 
@@ -136,5 +137,35 @@ public class ControlToolResultTest {
         backend.state = good;
         McpResult r3 = new GetDeviceStateTool().call(backend, args);
         assertEquals(Boolean.TRUE, r3.structured.get("ok"));
+    }
+
+    @Test
+    public void speakerPlaybackStateIsExposedThroughStateTool() throws Exception {
+        FakeBackend backend = new FakeBackend();
+        McpStateView speaker = new McpStateView();
+        speaker.online = true;
+        speaker.stale = false;
+        speaker.error = "";
+        speaker.stateKnown = true;
+        speaker.onKnown = false;
+        speaker.playingState = 1;
+        speaker.playingStateName = "正在播放";
+        speaker.volume = 42;
+        speaker.muteKnown = true;
+        speaker.mute = false;
+        speaker.summary = "正在播放 · 音量 42% · 未静音";
+        speaker.extra.put("firmware", "test");
+        backend.state = speaker;
+        Map<String, Object> args = Collections.singletonMap("id", "speaker");
+        McpResult r = new GetDeviceStateTool().call(backend, args);
+        assertEquals(Boolean.TRUE, r.structured.get("ok"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> st = (Map<String, Object>) r.structured.get("state");
+        assertEquals(1, st.get("playingState"));
+        assertEquals("正在播放", st.get("playingStateName"));
+        assertEquals(42, st.get("volume"));
+        assertEquals(Boolean.FALSE, st.get("mute"));
+        assertEquals("test", ((Map<?, ?>) st.get("extra")).get("firmware"));
+        assertTrue(r.contentText.contains("正在播放"));
     }
 }

@@ -1,14 +1,20 @@
-# 米家 MCP（EG-MiHomeMcp）v1.5.2
+# 米家 MCP（EG-MiHomeMcp）v1.5.4
 
 把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
 
 > 本项目与小米 / 米家官方无任何关联，非官方项目。仅供学习研究与个人自动化使用，详见[免责声明](#免责声明)。
+> 完整的工具入参、返回字段与调用约定见 [docs/接口清单.md](docs/接口清单.md)。
 
 ## 功能特性
 
 - 只注入米家 App（`com.xiaomi.smarthome`），不另起独立 App 进程，不访问小米云端接口，不直连设备局域网/蓝牙协议。
 - **统一米家原生控制器**：所有设备控制、状态读取、房间列表全部交给米家 App 自身的 `XmPluginHostApi` / `DeviceController`，由米家按设备自身能力树（MIoT Spec）路由，**不按设备型号/品类写适配分支**，支持米家支持的各类设备。
-- 覆盖：设备列表、设备状态、设备控制（开关/亮度/色温/温度/模式/任意可写属性/任意动作）、设备能力树、房间列表、传感器读数、小爱音箱原生点歌/播控/音量/播报。
+- 覆盖：设备列表、设备状态、设备控制（开关/亮度/色温/温度/模式/任意可写属性/任意动作）、设备能力树、任意可读属性读取、房间列表、传感器读数、小爱音箱原生点歌/播控/音量/播报。
+- **v1.5.4 新增**：
+  - 新增通用 `get_device_properties`：不依赖设备型号，读取能力树中任意可读属性，支持按属性名筛选或 `siid+piid` 精确读取；序列号/MAC/SSID/UUID 等敏感标识默认脱敏，`includeSensitive` 显式开启才返回原值。
+  - `get_device_state` 补充小爱音箱播放状态（`playingState`/`playingStateName`）、音量、静音，附加读数在 `extra` 中透传。
+  - `refresh_devices` 返回结构化成功/失败计数（总数、已刷新、成功、失败、在线），部分失败时标记 `partial` 与首条失败原因。
+  - `speaker_control` 的 `play`/`pause`/`stop`/`play_song` 用原生 `playing-state` 回读确认，命中预期状态才置为已确认。
 - MCP 服务、日志与设置面板运行在米家宿主进程内；米家「我的 → 设置」内嵌设置面板，可开关服务、改端口、查看/复制/重置访问 Token。
 - 鉴权：强制 `Authorization: Bearer <token>`，Token 在本机随机生成，不硬编码。
 
@@ -24,7 +30,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
                                    米家原生链路：局域网 / 蓝牙 / 网关 / 云端
 ```
 
-- **注入与中继**：LSPosed 在米家进程加载 `MiHomeBackendHook`，注册模块内中继广播接收器；模块 App 进程通过带 Token 校验的广播把 `method(list / state / control / rooms / caps / speaker ...)` 交给米家进程执行并带回结果。
+- **注入与中继**：LSPosed 在米家进程加载 `MiHomeBackendHook` 并注册中继广播接收器；宿主进程内的 HTTP MCP 服务通过带 Token 校验的广播把 `method(list / state / control / rooms / caps / speaker ...)` 交给 Hook 执行并带回结果。中继 Token 保存在宿主 `files/relay_token` 并用跨进程文件锁生成，保证米家主进程与插件进程拿到同一个值。
 - **统一原生控制器**：`XmPluginHostApi.getSpecDeviceController(did)` 取得 `DeviceController`：
   - 读取 `getServices()` 枚举服务/属性/动作（能力树：`nameType`、可写、单位、枚举/范围、动作入参）；
   - `getPropertyIid(nameType)` / `getActionIid(nameType)` 定位 `siid/piid/aiid`；
@@ -38,27 +44,32 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 - **小爱音箱**：点歌/播放控制/播报复用同一个 `DeviceController` —— 通过设备能力树里的 `execute-text-directive`（执行文本指令）/ `play-text`（播放指定文字）动作交由小爱执行其原生点歌/播放流程，音量写 `volume` 属性。
 - **日志 / 保活**：日志使用 EGLC（纯 Rust 日志 SDK，JNI 加载）；米家宿主进程内使用 EGK 复用米家已有前台服务保活。
 
-## MCP 工具（10 个）
+## MCP 工具（13 个）
 
 | 工具 | 说明 |
 |---|---|
-| `list_devices` | 列出设备（名称、房间、品类、在线/开关状态、摘要），可按 `room` 过滤 |
-| `get_device_state` | 读取设备实时状态（在线、开关、亮度、色温、目标温度、模式、温湿度/电量等） |
+| `list_devices` | 列出设备（名称、房间、品类、在线/开关状态、摘要），可按 `room` 过滤；`scope=all` 读取全部设备 |
+| `get_device_state` | 读取设备实时状态（在线、开关、亮度、色温、目标温度、模式、小爱播放状态/音量/静音、附加读数） |
 | `control_device` | 统一原生控制：`on` / `off` / `toggle` / `brightness` / `brightness_delta` / `colorTemp` / `targetTemp` / `mode` / `set_prop`（能力树属性 `nameType` + 值）/ `call_action`（能力树动作 `nameType` + 入参数组）/ `raw`（`siid`/`piid`/`aiid`）。`id` 可传设备 id 或唯一设备名称 |
 | `get_device_capabilities` | 读取米家 `DeviceController` 暴露的能力树：服务、属性（`nameType`、可写、单位、枚举/范围）、动作及入参 |
+| `get_device_properties` | 读取能力树中任意可读属性：`names` 按属性名筛选（逗号分隔），或 `siid+piid` 精确读取；敏感标识默认脱敏，`includeSensitive` 开启后返回原值 |
 | `speaker_control` | 小爱音箱原生控制器：`play_song`（+ `query`）、`play` / `pause` / `stop` / `next` / `prev` / `toggle`、`set_volume`（+ `volume`）、`tts`（+ `text`） |
 | `list_rooms` | 米家原生房间列表（`getRoomAll()`） |
 | `list_sensors` | 传感器设备及温湿度、电量读数，可按房间过滤 |
-| `list_scenes` | 场景列表（**尚未接入**，当前返回不支持） |
-| `run_scene` | 执行场景（**尚未接入**） |
-| `refresh_devices` | 刷新设备列表与状态缓存 |
+| `list_scenes` | 场景列表（**尚未接入**，当前返回能力不支持） |
+| `run_scene` | 执行场景（**尚未接入**，当前返回能力不支持） |
+| `refresh_devices` | 刷新设备列表与状态缓存，返回成功/失败/在线计数，部分失败结构化标记 |
+| `egm_server_status` | EGM 服务内置诊断：服务运行状态、端口、网络模式与调用统计（SDK 提供，字段以实际返回为准） |
+| `egm_audit_tail` | EGM 服务内置诊断：审计 / 调用日志尾部（SDK 提供，字段以实际返回为准） |
 
-常见用法：先 `list_devices` 拿到设备 id（或直接用唯一设备名）→ 需要复杂控制时 `get_device_capabilities` 查看可写属性/动作 → `control_device` 执行（`on/off` 等文本控制返回 `dispatched`、`confirmed`、`verified`、`status=confirmed|dispatched|failed`，便于区分“已下发”和“已确认”）。
+> 各工具的完整入参表、返回字段、状态语义与示例见 [docs/接口清单.md](docs/接口清单.md)。
+
+常见用法：先 `list_devices` 拿到设备 id（或直接用唯一设备名）→ 需要复杂控制时 `get_device_capabilities` 查看可写属性/动作 → `control_device` 执行（`on/off` 等文本控制返回 `dispatched`、`confirmed`、`verified`、`status=confirmed|dispatched|failed`，便于区分“已下发”和“已确认”）；不确定当前属性读数时可用 `get_device_properties` 实时读取。
 
 ## 安装（使用 Release APK）
 
-- 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.601）。
-- 安装 `MiHomeMcp-v1.5.2.apk` 后在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.621）。
+- 当前版本 **v1.5.4（versionCode 22）**。从 Release 下载安装 `米家MCP-v1.5.4.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
 - 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
 - 客户端接入示例（Streamable HTTP）：
 
@@ -103,7 +114,7 @@ gradle assembleRelease
 ## 安全说明
 
 - 模块仅注入 `com.xiaomi.smarthome`，并在米家进程内工作；MCP 服务监听需要 `INTERNET` 权限，但仅用于本地 HTTP 监听，不访问外部网络。
-- 中继广播使用 Provider 下发的模块 token 校验，只允许持有同一 token 的调用方触发米家进程操作。
+- 中继广播优先校验宿主共享的 `files/relay_token`，并兼容外部模块经 Provider 下发的 token；只允许持有同一 token 的调用方触发米家进程操作。
 - 源码中不包含任何个人 Token、设备 ID、家庭 ID、房间/设备名称、签名密钥或本机路径。
 - Release APK 使用 Android debug 签名，仅供个人测试；如需分发请自行配置正式签名。
 

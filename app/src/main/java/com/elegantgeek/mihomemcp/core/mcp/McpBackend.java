@@ -37,6 +37,9 @@ public interface McpBackend {
     /** 读取米家原生控制器 DeviceController 的能力树（服务/属性/动作、类型、可写、枚举/范围）。 */
     Map<String, Object> capabilities(String id) throws McpException;
 
+    /** 通用实时属性读取：按 nameType 列表或 siid/piid 读取任意可读属性，不按设备型号分支。 */
+    Map<String, Object> properties(String id, Map<String, Object> args) throws McpException;
+
     /** 小爱音箱统一原生控制器（米家内嵌小爱 SDK mico）：点歌/播放控制/音量/TTS。 */
     McpControlResult speaker(String id, String action, Map<String, Object> args) throws McpException;
 }
