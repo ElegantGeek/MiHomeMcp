@@ -1,4 +1,4 @@
-# 米家 MCP（EG-MiHomeMcp）v1.5.4
+# 米家 MCP（EG-MiHomeMcp）v1.5.5
 
 把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
 
@@ -69,7 +69,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 ## 安装（使用 Release APK）
 
 - 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.621）。
-- 当前版本 **v1.5.4（versionCode 22）**。从 Release 下载安装 `米家MCP-v1.5.4.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 当前版本 **v1.5.5（versionCode 23）**。从 Release 下载安装 `米家MCP-v1.5.5.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
 - 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
 - 客户端接入示例（Streamable HTTP）：
 

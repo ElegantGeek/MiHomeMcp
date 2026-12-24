@@ -2765,7 +2765,9 @@ private static String normalizeAction(String a) {
                         out.put("confirmed", true);
                         out.put("verified", true);
                         out.put("status", "confirmed");
-                        out.put("message", "已确认播放状态: " + playingStateText(expectState));
+                        String prevMsg = out.optString("message", "");
+                        String okMsg = "已确认播放状态: " + playingStateText(expectState);
+                        out.put("message", prevMsg.isEmpty() ? okMsg : prevMsg + "；" + okMsg);
                     }
                 }
             }

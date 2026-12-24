@@ -53,10 +53,22 @@ public class GetDevicePropertiesTool implements McpTool {
             }
             if (!list.isEmpty()) req.put("names", list);
         }
-        Object siid = MiniJson.get(args, "siid");
-        Object piid = MiniJson.get(args, "piid");
-        if (siid != null) req.put("siid", MiniJson.asInt(siid, 0));
-        if (piid != null) req.put("piid", MiniJson.asInt(piid, 0));
+        Object siidObj = MiniJson.get(args, "siid");
+        Object piidObj = MiniJson.get(args, "piid");
+        boolean hasSiid = siidObj != null;
+        boolean hasPiid = piidObj != null;
+        if (hasSiid != hasPiid) {
+            throw new McpException(McpException.CODE_INVALID_PARAMS, "siid 和 piid 需要成对提供");
+        }
+        if (hasSiid) {
+            int siid = MiniJson.asInt(siidObj, 0);
+            int piid = MiniJson.asInt(piidObj, 0);
+            if (siid <= 0 || piid <= 0) {
+                throw new McpException(McpException.CODE_INVALID_PARAMS, "siid 和 piid 必须是正整数");
+            }
+            req.put("siid", siid);
+            req.put("piid", piid);
+        }
         if (MiniJson.asBoolean(MiniJson.get(args, "includeSensitive"), false)) req.put("includeSensitive", true);
         Map<String, Object> res = backend.properties(id, req);
         List<Object> items = MiniJson.asList(res.get("properties"));
@@ -69,7 +81,8 @@ public class GetDevicePropertiesTool implements McpTool {
             if (!nt.isEmpty()) nameCounts.put(nt, nameCounts.getOrDefault(nt, 0) + 1);
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("读取到 ").append(items.size()).append(" 个属性：");
+        sb.append("读取到 ").append(items.size()).append(" 个属性");
+        if (!items.isEmpty()) sb.append("：");
         int shown = 0;
         for (Object o : items) {
             Map<String, Object> p = MiniJson.asMap(o);

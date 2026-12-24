@@ -451,20 +451,32 @@ public class McpProviderBackend implements McpBackend {
                 }
             });
         }
+        boolean finished = false;
         try {
-            latch.await(25, TimeUnit.SECONDS);
+            finished = latch.await(25, TimeUnit.SECONDS);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            r.interrupted = true;
         } finally {
             pool.shutdownNow();
         }
         r.action = "refresh";
         int doneCount = done.get();
-        int failedCount = failed.get();
-        int okCount = Math.max(0, doneCount - failedCount);
+        int taskFailed = failed.get();
+        int unfinished = Math.max(0, total - doneCount);
+        int failedCount = taskFailed + unfinished;
+        int okCount = Math.max(0, doneCount - taskFailed);
+        if (unfinished > 0) {
+            firstError.compareAndSet("", finished ? "未完成" : "刷新超时");
+            r.extra.put("timedOut", !finished);
+            r.extra.put("unfinished", unfinished);
+        }
         boolean partial = failedCount > 0 && okCount > 0;
         r.ok = total > 0 && (failedCount == 0 || partial);
-        if (total == 0) {
+        if (r.interrupted) {
+            r.ok = false;
+            r.error = "刷新被中断（已完成 " + doneCount + "/" + total + "）";
+        } else if (total == 0) {
             r.error = "没有可刷新的设备";
         } else if (failedCount == total) {
             r.ok = false;
@@ -475,6 +487,7 @@ public class McpProviderBackend implements McpBackend {
         }
         r.reply = "刷新完成 " + doneCount + "/" + total + "，成功 " + okCount
                 + "，失败 " + failedCount + "，在线 " + online.get()
+                + (unfinished > 0 ? "（其中 " + unfinished + " 台未完成）" : "")
                 + (partial ? "（部分设备失败：" + firstError.get() + "）" : "");
         r.extra.put("total", total);
         r.extra.put("refreshed", doneCount);

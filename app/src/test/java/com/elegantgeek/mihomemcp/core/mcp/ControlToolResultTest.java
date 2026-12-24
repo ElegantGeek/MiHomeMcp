@@ -140,6 +140,22 @@ public class ControlToolResultTest {
     }
 
     @Test
+    public void propertiesRequiresPairedSiidPiid() {
+        FakeBackend backend = new FakeBackend();
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("id", "100000001");
+        args.put("siid", 2);
+        boolean threw = false;
+        try {
+            new GetDevicePropertiesTool().call(backend, args);
+        } catch (McpException e) {
+            threw = true;
+            assertEquals(McpException.CODE_INVALID_PARAMS, e.code);
+        }
+        assertTrue("单独传 siid 必须报参数错误，不能静默读取全部属性", threw);
+    }
+
+    @Test
     public void speakerPlaybackStateIsExposedThroughStateTool() throws Exception {
         FakeBackend backend = new FakeBackend();
         McpStateView speaker = new McpStateView();
