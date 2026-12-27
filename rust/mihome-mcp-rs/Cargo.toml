@@ -26,4 +26,5 @@ opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# 桥内 FFI 入口必须 catch_unwind：release 必须保留 unwind，禁止 abort。
+panic = "unwind"

@@ -27,12 +27,19 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.elegantgeek.egm.EgmNetworkAddress;
+import com.elegantgeek.egm.EgmNetworkInterface;
+import com.elegantgeek.egm.EgmNetworks;
 import com.elegantgeek.egm.EgmToken;
 import com.elegantgeek.mihomemcp.core.HostApi;
 import com.elegantgeek.mihomemcp.core.mcp.McpServerConfig;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 
 /**
  * 米家 App 进程内的「米家 MCP」设置页（全屏 Dialog，进程内运行，无独立 Activity）。
@@ -56,11 +63,13 @@ public final class McpSettingsPanel {
     private final android.app.Dialog dialog;
     private final Runnable onDismiss;
 
-    private TextView tvStatus, tvUrls, tvStats, tvEngine;
-    private ToggleView swEnable, swBindAll;
+    private TextView tvStatus, tvUrls, tvStats, tvEngine, tvNetHint;
+    private ToggleView swEnable;
     private TextView etPort, tvEndpoint, tvToken, tvTestResult, tvLog;
     private TextView btnShow, btnCopyToken, btnRegenTitle, btnSavePort;
     private JSONObject cfg = new JSONObject();
+    private String cfgMode = McpServerConfig.MODE_LOOPBACK;
+    private List<String> cfgSelected = new ArrayList<>();
     private boolean tokenVisible = false;
     private boolean busy = false;
 
@@ -343,23 +352,27 @@ public final class McpSettingsPanel {
         LinearLayout c2 = card();
         swEnable = mkToggle();
         c2.addView(switchRow("启用 MCP 服务", "关闭后端口停止监听，重启米家/手机后按配置恢复", swEnable));
-        swBindAll = mkToggle();
-        c2.addView(switchRow("允许外部连接", "绑定 0.0.0.0，EasyTier / 局域网设备可直连；仅可信网络使用，强制 Bearer Token", swBindAll));
+        // 网络访问：回环 / 所选地址 / 全部网卡 三模式（EGM 0.4.0），点击进入二级页勾选
+        LinearLayout netRow = rowBase();
+        netRow.addView(rowText("网络访问", "选择 MCP 监听的网卡范围", TXT, null),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tvNetHint = tv(14f, SUB, false);
+        tvNetHint.setSingleLine(true);
+        LinearLayout.LayoutParams nhlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nhlp.leftMargin = dp(8);
+        netRow.addView(tvNetHint, nhlp);
+        LinearLayout.LayoutParams nclp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nclp.leftMargin = dp(4);
+        netRow.addView(chevron(), nclp);
+        netRow.setOnClickListener(v -> showNetworkDialog());
+        c2.addView(netRow);
         swEnable.setOnChanged(checked -> {
             if (busy || !dialog.isShowing()) return;
             Bundle ex = new Bundle();
             ex.putBoolean("enabled", checked);
-            ex.putBoolean("bind_all", swBindAll.isChecked());
             ex.putInt("port", cfg.optInt("port", parsePortSafe()));
+            putNetworkExtras(ex);
             applyAsync(ex, checked ? "正在启动米家 MCP…" : "米家 MCP 已停止");
-        });
-        swBindAll.setOnChanged(checked -> {
-            if (busy || !dialog.isShowing()) return;
-            Bundle ex = new Bundle();
-            ex.putBoolean("enabled", swEnable.isChecked());
-            ex.putBoolean("bind_all", checked);
-            ex.putInt("port", cfg.optInt("port", parsePortSafe()));
-            applyAsync(ex, checked ? "已允许外部连接" : "仅本机回环可连");
         });
 
         LinearLayout portRow = rowBase();
@@ -478,13 +491,18 @@ public final class McpSettingsPanel {
         content.addView(c5);
 
         dialog.setContentView(root);
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
-            dialog.getWindow().setStatusBarColor(PAGE_BG);
-            dialog.getWindow().setNavigationBarColor(PAGE_BG);
+        applyFullScreenWindow(dialog, root);
+    }
+
+    /** 全屏 Dialog 窗口与边到边状态栏适配（主面板与二级页共用，保持原生视觉一致）。 */
+    private void applyFullScreenWindow(android.app.Dialog dlg, LinearLayout root) {
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dlg.getWindow().setStatusBarColor(PAGE_BG);
+            dlg.getWindow().setNavigationBarColor(PAGE_BG);
             int flags = night ? 0 : (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
-            dialog.getWindow().getDecorView().setSystemUiVisibility(flags);
+            dlg.getWindow().getDecorView().setSystemUiVisibility(flags);
         }
         // 适配边到边全面屏：顶部内容让出状态栏高度，避免返回键/标题与状态栏重叠
         int sbRes = act.getResources().getIdentifier("status_bar_height", "dimen", "android");
@@ -503,9 +521,209 @@ public final class McpSettingsPanel {
             return insets;
         });
         root.requestApplyInsets();
-        dialog.setOnShowListener(d -> {
+        dlg.setOnShowListener(d -> {
             try { root.requestApplyInsets(); } catch (Throwable ignored) {}
         });
+    }
+
+    // ---------------- 网络访问二级页（回环 / 所选地址 / 全部网卡） ----------------
+
+    private static List<EgmNetworkInterface> listInterfaces() {
+        try {
+            return EgmNetworks.INSTANCE.list();
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    private static String modeSummary(String mode, int selectedCount) {
+        if (McpServerConfig.MODE_ALL.equals(mode)) return "将监听全部网卡（有风险，仅限可信网络使用）";
+        if (McpServerConfig.MODE_SELECTED.equals(mode)) {
+            return selectedCount <= 0 ? "未勾选地址，保存后退化为仅本机回环" : "已勾选 " + selectedCount + " 个地址 + 本机回环";
+        }
+        return "仅监听 127.0.0.1，外部网络不可达";
+    }
+
+    private static String modeToast(String mode, int selectedCount) {
+        if (McpServerConfig.MODE_ALL.equals(mode)) return "已保存：全部网卡（仅可信网络使用）";
+        if (McpServerConfig.MODE_SELECTED.equals(mode)) {
+            return selectedCount <= 0 ? "已保存：未勾选地址，退化为仅本机回环" : "已保存：已选 " + selectedCount + " 个地址";
+        }
+        return "已保存：仅本机回环";
+    }
+
+    private void showNetworkDialog() {
+        if (busy || !dialog.isShowing()) return;
+        final android.app.Dialog d = new android.app.Dialog(act, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        final String[] draftMode = { cfgMode };
+        final LinkedHashSet<String> draftIps = new LinkedHashSet<>(cfgSelected);
+        List<EgmNetworkInterface> interfaces = listInterfaces();
+        // 勾选列表以当前可用网卡为准：已失效的地址不保留，避免绑定失败
+        LinkedHashSet<String> available = new LinkedHashSet<>();
+        for (EgmNetworkInterface ni : interfaces) {
+            if (ni == null || ni.getAddresses() == null) continue;
+            for (EgmNetworkAddress a : ni.getAddresses()) {
+                if (a != null && a.getAddress() != null && !a.getAddress().isEmpty()) available.add(a.getAddress());
+            }
+        }
+        draftIps.retainAll(available);
+
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(PAGE_BG);
+
+        TextView back = tv(26f, TXT, false);
+        back.setText("←");
+        back.setGravity(Gravity.CENTER_VERTICAL);
+        back.setPadding(dp(18), dp(10), dp(18), dp(2));
+        back.setOnClickListener(v -> d.dismiss());
+        root.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
+        TextView title = tv(28f, TXT, false);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setText("网络访问");
+        title.setPadding(dp(20), dp(2), dp(20), dp(2));
+        root.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView sv = new ScrollView(act);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout content = new LinearLayout(act);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), 0, dp(16), dp(28));
+        sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final TextView[] saveSubRef = new TextView[1];
+        final Runnable[] updateSummary = new Runnable[1];
+        updateSummary[0] = () -> {
+            TextView sub = saveSubRef[0];
+            if (sub != null) sub.setText(modeSummary(draftMode[0], draftIps.size()));
+        };
+        final Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = () -> {
+            content.removeAllViews();
+            buildNetworkContent(content, d, draftMode, draftIps, interfaces, saveSubRef, updateSummary, rebuild);
+            updateSummary[0].run();
+        };
+        rebuild[0].run();
+
+        d.setContentView(root);
+        applyFullScreenWindow(d, root);
+        d.show();
+    }
+
+    private void buildNetworkContent(LinearLayout content, android.app.Dialog d, String[] draftMode,
+            LinkedHashSet<String> draftIps, List<EgmNetworkInterface> interfaces, TextView[] saveSubRef,
+            Runnable[] updateSummary, Runnable[] rebuild) {
+        content.addView(section("监听范围"));
+        LinearLayout c1 = card();
+        String[][] modes = {
+                {McpServerConfig.MODE_LOOPBACK, "仅本机回环", "只监听 127.0.0.1，外部网络不可达"},
+                {McpServerConfig.MODE_SELECTED, "仅所选地址", "只监听勾选的 IPv4 地址与本机回环；未勾选时退化为仅本机回环"},
+                {McpServerConfig.MODE_ALL, "全部网卡", "绑定 0.0.0.0；仅可信网络使用，强制 Bearer Token"},
+        };
+        for (String[] rowData : modes) {
+            final String mode = rowData[0];
+            LinearLayout row = rowBase();
+            row.addView(rowText(rowData[1], rowData[2], TXT, null),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (mode.equals(draftMode[0])) {
+                TextView check = tv(17f, ACCENT, true);
+                check.setText("✓");
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.leftMargin = dp(12);
+                row.addView(check, clp);
+            }
+            row.setOnClickListener(v -> {
+                if (mode.equals(draftMode[0])) return;
+                draftMode[0] = mode;
+                rebuild[0].run();
+            });
+            c1.addView(row);
+        }
+        content.addView(c1);
+
+        if (McpServerConfig.MODE_ALL.equals(draftMode[0])) {
+            LinearLayout risk = card();
+            LinearLayout row = rowBase();
+            TextView warn = tv(13f, RED, false);
+            warn.setText("风险提示：将监听全部网卡，同一网络内的设备均可尝试连接；仅限可信网络使用，仍强制 Bearer Token。");
+            warn.setLineSpacing(dp(2), 1f);
+            row.addView(warn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            risk.addView(row);
+            content.addView(risk);
+        }
+
+        if (McpServerConfig.MODE_SELECTED.equals(draftMode[0])) {
+            content.addView(section("可选网卡地址"));
+            if (interfaces == null || interfaces.isEmpty()) {
+                LinearLayout empty = card();
+                LinearLayout row = rowBase();
+                row.addView(rowText("未发现可选地址", "仅支持 IPv4，已过滤回环 / 链路本地 / 组播 / 广播；未勾选时退化为仅本机回环", TXT, null),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                empty.addView(row);
+                content.addView(empty);
+            } else {
+                for (EgmNetworkInterface ni : interfaces) {
+                    if (ni == null || ni.getAddresses() == null || ni.getAddresses().isEmpty()) continue;
+                    LinearLayout c2 = card();
+                    LinearLayout head = rowBase();
+                    String disp = ni.getDisplayName() == null || ni.getDisplayName().isEmpty() ? ni.getName() : ni.getDisplayName();
+                    String sub = ni.getName() == null || ni.getName().equals(disp) ? "" : ni.getName();
+                    head.addView(rowText(disp, sub, TXT, null),
+                            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    c2.addView(head);
+                    for (EgmNetworkAddress a : ni.getAddresses()) {
+                        if (a == null) continue;
+                        final String ip = a.getAddress();
+                        if (ip == null || ip.isEmpty()) continue;
+                        LinearLayout row = rowBase();
+                        row.addView(rowText(ip, "", TXT, null),
+                                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        ToggleView sw = mkToggle();
+                        sw.setChecked(draftIps.contains(ip));
+                        sw.setOnChanged(checked -> {
+                            if (checked) draftIps.add(ip); else draftIps.remove(ip);
+                            if (updateSummary[0] != null) updateSummary[0].run();
+                        });
+                        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        slp.leftMargin = dp(12);
+                        row.addView(sw, slp);
+                        row.setOnClickListener(v -> sw.performClick());
+                        c2.addView(row);
+                    }
+                    content.addView(c2);
+                }
+            }
+        }
+
+        LinearLayout c3 = card();
+        LinearLayout saveRow = rowBase();
+        LinearLayout saveCol = rowText("保存并应用", null, ACCENT, null);
+        TextView saveTitle = (TextView) saveCol.getChildAt(0);
+        saveTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        TextView sub = tv(13f, SUB, false);
+        sub.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        saveCol.addView(sub, slp);
+        saveSubRef[0] = sub;
+        saveRow.addView(saveCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        saveRow.addView(chevron());
+        saveRow.setOnClickListener(v -> {
+            if (busy) return;
+            Bundle ex = new Bundle();
+            ex.putBoolean("enabled", cfg.optBoolean("enabled", false));
+            ex.putInt("port", cfg.optInt("port", parsePortSafe()));
+            ex.putString("network_mode", draftMode[0]);
+            ex.putStringArrayList("selected_ips", new ArrayList<>(draftIps));
+            String msg = modeToast(draftMode[0], draftIps.size());
+            d.dismiss();
+            applyAsync(ex, msg);
+        });
+        c3.addView(saveRow);
+        content.addView(c3);
     }
 
     // ---------------- 数据交互 ----------------
@@ -543,10 +761,21 @@ public final class McpSettingsPanel {
     private void render() {
         boolean enabled = cfg.optBoolean("enabled", false);
         boolean running = cfg.optBoolean("running", false);
-        boolean bindAll = cfg.optBoolean("bind_all", false);
         int port = cfg.optInt("port", McpServerConfig.DEFAULT_PORT);
         swEnable.setChecked(enabled);
-        swBindAll.setChecked(bindAll);
+        String m = McpServerConfig.normalizeMode(cfg.optString("network_mode", ""));
+        if (m == null) m = cfg.optBoolean("bind_all", false) ? McpServerConfig.MODE_ALL : McpServerConfig.MODE_LOOPBACK;
+        cfgMode = m;
+        cfgSelected = new ArrayList<>();
+        JSONArray sel = cfg.optJSONArray("selected_ips");
+        if (sel != null) {
+            for (int i = 0; i < sel.length(); i++) {
+                String ip = sel.optString(i, "");
+                if (!ip.isEmpty()) cfgSelected.add(ip);
+            }
+        }
+        boolean degraded = cfg.optBoolean("network_degraded", false);
+        if (tvNetHint != null) tvNetHint.setText(modeHint(cfgMode, cfgSelected.size(), degraded));
         if (!etPort.hasFocus() || !enabled) etPort.setText(String.valueOf(port));
 
         if (running) {
@@ -570,17 +799,40 @@ public final class McpSettingsPanel {
         }
         tvUrls.setText(usb.length() == 0 ? "—" : usb.toString());
         String lastErr = cfg.optString("last_error", "");
+        String effMode = cfg.optString("effective_network_mode", cfgMode);
         tvStats.setText("调用 " + cfg.optInt("calls", 0) + " 次"
                 + (engine.isEmpty() ? "" : " · 引擎 " + engine)
+                + " · 网络 " + modeLabel(effMode)
                 + (lastErr.isEmpty() ? "" : " · 最近错误：" + lastErr));
 
         String primary = (allUrls != null && allUrls.length() > 0) ? allUrls.optString(0, "") : null;
-        if (primary == null || primary.isEmpty()) primary = pickPrimaryUrl(port, bindAll);
+        if (primary == null || primary.isEmpty()) primary = pickPrimaryUrl(port, effMode);
         tvEndpoint.setText(primary);
         refreshTokenView();
 
         String logs = cfg.optString("log_tail", "");
         tvLog.setText(logs.trim().isEmpty() ? "—" : logs.trim());
+    }
+
+    private static String modeLabel(String mode) {
+        if (McpServerConfig.MODE_ALL.equals(mode)) return "全部网卡";
+        if (McpServerConfig.MODE_SELECTED.equals(mode)) return "所选地址";
+        return "仅本机回环";
+    }
+
+    private static String modeHint(String mode, int selectedCount, boolean degraded) {
+        if (McpServerConfig.MODE_ALL.equals(mode)) return "全部网卡 · 谨慎使用";
+        if (McpServerConfig.MODE_SELECTED.equals(mode)) {
+            if (selectedCount <= 0 || degraded) return "未选地址 · 退化为回环";
+            return "已选 " + selectedCount + " 个地址";
+        }
+        return "仅本机回环";
+    }
+
+    /** 把当前网络模式与勾选地址写入 config_apply 的 extras。 */
+    private void putNetworkExtras(Bundle b) {
+        b.putString("network_mode", cfgMode);
+        b.putStringArrayList("selected_ips", new ArrayList<>(cfgSelected));
     }
 
     private int parsePortSafe() {
@@ -602,14 +854,18 @@ public final class McpSettingsPanel {
         }
     }
 
-    private String pickPrimaryUrl(int port, boolean bindAll) {
-        if (bindAll) {
+    private String pickPrimaryUrl(int port, String mode) {
+        if (McpServerConfig.MODE_ALL.equals(mode)) {
             JSONArray ips = cfg.optJSONArray("ips");
             if (ips != null) {
                 for (int i = 0; i < ips.length(); i++) {
                     String ip = ips.optString(i, "");
                     if (!ip.isEmpty()) return "http://" + ip + ":" + port + "/mcp";
                 }
+            }
+        } else if (McpServerConfig.MODE_SELECTED.equals(mode)) {
+            for (String ip : cfgSelected) {
+                if (ip != null && !ip.isEmpty()) return "http://" + ip + ":" + port + "/mcp";
             }
         }
         return "http://127.0.0.1:" + port + "/mcp";
@@ -632,7 +888,7 @@ public final class McpSettingsPanel {
         Bundle b = new Bundle();
         b.putInt("port", p);
         b.putBoolean("enabled", cfg.optBoolean("enabled", false));
-        b.putBoolean("bind_all", cfg.optBoolean("bind_all", false));
+        putNetworkExtras(b);
         applyAsync(b, "端口已保存");
     }
 

@@ -1,4 +1,4 @@
-# 米家 MCP（EG-MiHomeMcp）v1.6.0
+# 米家 MCP（EG-MiHomeMcp）v1.6.1
 
 把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
 
@@ -10,9 +10,13 @@
 - 只注入米家 App（`com.xiaomi.smarthome`），不另起独立 App 进程，不访问小米云端接口，不直连设备局域网/蓝牙协议。
 - **统一米家原生控制器**：所有设备控制、状态读取、房间列表全部交给米家 App 自身的 `XmPluginHostApi` / `DeviceController`，由米家按设备自身能力树（MIoT Spec）路由，**不按设备型号/品类写适配分支**，支持米家支持的各类设备。
 - 覆盖：设备列表、设备状态、设备控制（开关/亮度/色温/温度/模式/任意可写属性/任意动作）、设备能力树、任意可读属性读取、房间列表、传感器读数、小爱音箱原生点歌/播控/音量/播报。
+- **v1.6.1 更新（补齐 EGM 0.4.0 网络三模式并对齐最新 EGK / EGLC skill，视觉保持 1:1 不变）**：
+  - 设置面板「网络访问」改为 **仅本机回环 / 仅所选地址 / 全部网卡** 三模式：所选地址由 `EgmNetworks.list()` 枚举 IPv4 网卡后勾选，逐项经 `EgmNetworks.validateIpLiteral()` 校验（拒绝 IPv6 / 主机名 / 0.0.0.0 / 链路本地 / 组播 / 广播）；未勾选任何地址时自动退化为仅本机回环；全部网卡模式在 UI 与文档中带风险提示（仅可信网络使用，仍强制 Bearer Token）。
+  - 日志 JNI 桥（EGLC 0.17.0）对齐最新 eglc skill：全部 JNI 入口 `catch_unwind` 兜底、查询/导出/统计前 flush、重复初始化幂等。
+  - EGK 开关实现补齐 `enabledCallback` 并读写宿主持久化偏好，通知栏「停止保活」可同步停掉 MCP 服务。
 - **v1.6.0 更新（仅 SDK 对接升级，设置面板与视觉保持 1:1 不变）**：
   - 保活对接 **EGK 4.0.0**（LSPosed 模式，复用米家已有前台服务，固定通知模板「米家 服务 / 后台保活运行中 / 停止保活」）。
-  - MCP 服务端对接 **EGM 0.4.0**（Streamable HTTP，强制 Bearer Token，回环/全部网卡两种网络模式，AI 客户端接入提示词改由宿主自行拼装）。
+  - MCP 服务端对接 **EGM 0.4.0**（Streamable HTTP，强制 Bearer Token，仅本机回环 / 仅所选地址 / 全部网卡三模式，AI 客户端接入提示词改由宿主自行拼装）。
   - 日志对接 **EGLC 0.17.0**（统一结构化日志：级别 / target / message / fields，自动清理旧分段，导出路径由宿主指定）。
 - **v1.5.4 新增**：
   - 新增通用 `get_device_properties`：不依赖设备型号，读取能力树中任意可读属性，支持按属性名筛选或 `siid+piid` 精确读取；序列号/MAC/SSID/UUID 等敏感标识默认脱敏，`includeSensitive` 显式开启才返回原值。
@@ -73,7 +77,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 ## 安装（使用 Release APK）
 
 - 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.621）。
-- 当前版本 **v1.6.0（versionCode 24）**。从 Release 下载安装 `米家MCP-v1.6.0.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 当前版本 **v1.6.1（versionCode 25）**。从 Release 下载安装 `米家MCP-v1.6.1.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
 - 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
 - 客户端接入示例（Streamable HTTP）：
 
@@ -89,7 +93,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 }
 ```
 
-- 默认仅监听本机回环，可在面板选择允许局域网连接（会绑定所有网卡地址）；**仅在可信网络使用**，仍强制 Bearer Token。
+- 默认仅监听本机回环（`127.0.0.1`）；可在面板「网络访问」选择「仅所选地址」（只监听勾选的 IPv4 地址 + 本机回环，未勾选时退化为仅本机回环）或「全部网卡」（绑定 `0.0.0.0`）。**全部网卡模式有风险，仅在可信网络使用**，仍强制 Bearer Token。
 
 ## 从源码构建
 

@@ -139,20 +139,33 @@ public class MiHomeMcpProvider extends ContentProvider {
                         ? extras.getBoolean("enabled", McpServerConfig.isEnabled(c)) : McpServerConfig.isEnabled(c);
                 int port = extras != null && extras.containsKey("port")
                         ? extras.getInt("port", McpServerConfig.port(c)) : McpServerConfig.port(c);
-                boolean bindAll = extras != null && extras.containsKey("bind_all")
-                        ? extras.getBoolean("bind_all", McpServerConfig.bindAll(c)) : McpServerConfig.bindAll(c);
+                String mode = McpServerConfig.parseModeExtra(extras, McpServerConfig.networkMode(c));
+                List<String> rawIps = McpServerConfig.parseIpsExtra(extras);
+                List<String> ips;
+                try {
+                    if (McpServerConfig.MODE_SELECTED.equals(mode)) {
+                        ips = rawIps != null ? McpServerConfig.validateSelectedIps(rawIps)
+                                : McpServerConfig.validSelectedIps(c);
+                    } else if (rawIps != null) {
+                        ips = McpServerConfig.validateSelectedIps(rawIps);
+                    } else {
+                        ips = null;
+                    }
+                } catch (Throwable t) {
+                    return okJson(err(t.getMessage() == null ? t.toString() : t.getMessage()));
+                }
                 port = Math.max(1024, Math.min(65535, port));
                 McpServerConfig.setPort(c, port);
-                McpServerConfig.setBindAll(c, bindAll);
+                McpServerConfig.setNetwork(c, mode, ips);
                 McpServerConfig.setEnabled(c, enabled);
                 KeepAliveSync.send(c, enabled);
                 if (enabled) {
                     boolean was = McpServerManager.isRunning();
                     if (was) {
-                        McpServerManager.updateConfigAndRestart(c, port, bindAll);
+                        McpServerManager.updateConfigAndRestart(c, port);
                     } else if (!McpServerManager.start(c)) {
                         // 失败时再试一次 updateConfigAndRestart 口径保持一致
-                        McpServerManager.updateConfigAndRestart(c, port, bindAll);
+                        McpServerManager.updateConfigAndRestart(c, port);
                     }
                 } else {
                     McpServerManager.stop(c);
@@ -162,7 +175,7 @@ public class MiHomeMcpProvider extends ContentProvider {
             if ("token_reset".equals(m)) {
                 McpServerConfig.regenerateToken(c);
                 if (McpServerManager.isRunning() || McpServerConfig.isEnabled(c)) {
-                    McpServerManager.updateConfigAndRestart(c, McpServerConfig.port(c), McpServerConfig.bindAll(c));
+                    McpServerManager.updateConfigAndRestart(c, McpServerConfig.port(c));
                 }
                 return okJson(buildConfig(c));
             }
@@ -230,6 +243,13 @@ public class MiHomeMcpProvider extends ContentProvider {
             o.put("enabled", McpServerConfig.isEnabled(c));
             o.put("port", McpServerManager.isRunning() ? McpServerManager.runningPort() : McpServerConfig.port(c));
             o.put("bind_all", McpServerConfig.bindAll(c));
+            o.put("network_mode", McpServerConfig.networkMode(c));
+            o.put("effective_network_mode", McpServerManager.resolveEffectiveMode(c));
+            o.put("network_degraded", McpServerManager.isNetworkDegraded(c));
+            JSONArray sel = new JSONArray();
+            for (String ip : McpServerConfig.validSelectedIps(c)) sel.put(ip);
+            o.put("selected_ips", sel);
+            o.put("network_interfaces", McpServerManager.networkInterfaces());
             String token = McpServerConfig.token(c);
             o.put("token", token);
             o.put("token_masked", EgmToken.mask(token));

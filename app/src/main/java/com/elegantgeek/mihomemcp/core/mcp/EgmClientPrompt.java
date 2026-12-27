@@ -102,6 +102,7 @@ public final class EgmClientPrompt {
                 endpoints.add(a.endpoint(port, safePath));
             }
             lines.add("任一地址只要网络可达即可连接。");
+            lines.add("风险提示：仅限可信网络使用，仍强制 Bearer Token。");
         } else {
             for (String addr : safeAddrs) addAddrEndpoint(endpoints, addr, safePath);
         }

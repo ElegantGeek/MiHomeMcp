@@ -44,19 +44,35 @@ public final class HostApi {
                         ? extras.getBoolean("enabled", McpServerConfig.isEnabled(app)) : McpServerConfig.isEnabled(app);
                 int port = extras != null && extras.containsKey("port")
                         ? extras.getInt("port", McpServerConfig.port(app)) : McpServerConfig.port(app);
-                boolean bindAll = extras != null && extras.containsKey("bind_all")
-                        ? extras.getBoolean("bind_all", McpServerConfig.bindAll(app)) : McpServerConfig.bindAll(app);
+                String mode = McpServerConfig.parseModeExtra(extras, McpServerConfig.networkMode(app));
+                List<String> rawIps = McpServerConfig.parseIpsExtra(extras);
+                List<String> ips;
+                try {
+                    if (McpServerConfig.MODE_SELECTED.equals(mode)) {
+                        ips = rawIps != null ? McpServerConfig.validateSelectedIps(rawIps)
+                                : McpServerConfig.validSelectedIps(app);
+                    } else if (rawIps != null) {
+                        ips = McpServerConfig.validateSelectedIps(rawIps);
+                    } else {
+                        ips = null;
+                    }
+                } catch (Throwable t) {
+                    JSONObject err = new JSONObject();
+                    err.put("ok", false);
+                    err.put("error", t.getMessage() == null ? t.toString() : t.getMessage());
+                    return err;
+                }
                 port = Math.max(1024, Math.min(65535, port));
                 McpServerConfig.setPort(app, port);
-                McpServerConfig.setBindAll(app, bindAll);
+                McpServerConfig.setNetwork(app, mode, ips);
                 McpServerConfig.setEnabled(app, enabled);
                 try { EgkBridge.setEnabled(enabled); } catch (Throwable ignored) {}
                 if (enabled) {
                     boolean was = McpServerManager.isRunning();
                     if (was) {
-                        McpServerManager.updateConfigAndRestart(app, port, bindAll);
+                        McpServerManager.updateConfigAndRestart(app, port);
                     } else if (!McpServerManager.start(app)) {
-                        McpServerManager.updateConfigAndRestart(app, port, bindAll);
+                        McpServerManager.updateConfigAndRestart(app, port);
                     }
                 } else {
                     McpServerManager.stop(app);
@@ -66,7 +82,7 @@ public final class HostApi {
             if ("token_reset".equals(m)) {
                 McpServerConfig.regenerateToken(app);
                 if (McpServerManager.isRunning() || McpServerConfig.isEnabled(app)) {
-                    McpServerManager.updateConfigAndRestart(app, McpServerConfig.port(app), McpServerConfig.bindAll(app));
+                    McpServerManager.updateConfigAndRestart(app, McpServerConfig.port(app));
                 }
                 return buildConfig(app);
             }
@@ -103,6 +119,13 @@ public final class HostApi {
             o.put("enabled", McpServerConfig.isEnabled(app));
             o.put("port", McpServerManager.isRunning() ? McpServerManager.runningPort() : McpServerConfig.port(app));
             o.put("bind_all", McpServerConfig.bindAll(app));
+            o.put("network_mode", McpServerConfig.networkMode(app));
+            o.put("effective_network_mode", McpServerManager.resolveEffectiveMode(app));
+            o.put("network_degraded", McpServerManager.isNetworkDegraded(app));
+            JSONArray sel = new JSONArray();
+            for (String ip : McpServerConfig.validSelectedIps(app)) sel.put(ip);
+            o.put("selected_ips", sel);
+            o.put("network_interfaces", McpServerManager.networkInterfaces());
             String token = McpServerConfig.token(app);
             o.put("token", token);
             o.put("token_masked", EgmToken.mask(token));

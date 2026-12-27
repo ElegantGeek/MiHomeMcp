@@ -315,7 +315,8 @@ impl Core {
     }
 
     /// Deletes segments that start before `before_ns`. `before_ns = 0` clears
-    /// every segment including the active one. Returns removed file count.
+    /// every segment including the active one. Returns removed segment file
+    /// count (not record count).
     pub fn clear(&self, before_ns: u64) -> io::Result<u64> {
         let removed = if before_ns == 0 {
             self.inner.sink.clear_all()?
