@@ -1,12 +1,14 @@
+#![forbid(unsafe_code)]
+
 //! Query filter and page encoding. The page is returned as JSON so every
 //! platform binding can decode it with its own native JSON parser.
 
 use std::path::Path;
 
-use crate::format::format_iso;
-use crate::index;
-use crate::reader::{format_cursor, list_segments, read_block, visit, Stats};
-use crate::record::{Kind, Level, Record};
+use eglc_storage::index;
+use eglc_storage::json::escape_into;
+use eglc_storage::reader::{format_cursor, list_segments, read_block, visit, Stats};
+use eglc_storage::{record_json, Level, Record};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Order {
@@ -19,20 +21,16 @@ pub enum Order {
 
 #[derive(Clone, Debug)]
 pub struct Query {
-    /// `None` = both streams.
-    pub kind: Option<Kind>,
     pub min_level: Option<Level>,
     pub max_level: Option<Level>,
     /// 0 = unbounded.
     pub from_ns: u64,
     /// 0 = unbounded.
     pub to_ns: u64,
-    /// Case-sensitive prefix match on the action name (`screen.` catches the whole screen lifecycle).
-    pub action_prefix: String,
-    /// Case-insensitive substring over action, message, fields and file.
+    /// Case-sensitive prefix match on the target name (`net.` catches the whole network subsystem).
+    pub target_prefix: String,
+    /// Case-insensitive substring over target, message, fields and file.
     pub keyword: String,
-    /// Exact session correlation id. `None` = all sessions.
-    pub session: Option<String>,
     pub cursor: Option<String>,
     pub limit: usize,
     /// Page direction. Default oldest-first.
@@ -42,14 +40,12 @@ pub struct Query {
 impl Default for Query {
     fn default() -> Self {
         Query {
-            kind: None,
             min_level: None,
             max_level: None,
             from_ns: 0,
             to_ns: 0,
-            action_prefix: String::new(),
+            target_prefix: String::new(),
             keyword: String::new(),
-            session: None,
             cursor: None,
             limit: 200,
             order: Order::OldestFirst,
@@ -79,7 +75,7 @@ impl Page {
         match &self.next_cursor {
             Some(c) => {
                 s.push('"');
-                crate::json::escape_into(&mut s, c);
+                escape_into(&mut s, c);
                 s.push('"');
             }
             None => s.push_str("null"),
@@ -102,44 +98,6 @@ impl Page {
     }
 }
 
-pub(crate) fn record_json(s: &mut String, r: &Record) {
-    s.push_str("{\"seq\":");
-    s.push_str(&r.seq.to_string());
-    s.push_str(",\"ts_ns\":");
-    s.push_str(&r.ts_ns.to_string());
-    s.push_str(",\"ts\":\"");
-    s.push_str(&format_iso(r.ts_ns));
-    s.push_str("\",\"kind\":\"");
-    s.push_str(r.kind.as_str());
-    s.push_str("\",\"level\":\"");
-    s.push_str(r.level.as_str());
-    s.push_str("\",\"phase\":\"");
-    s.push_str(r.phase.as_str());
-    s.push_str("\",\"action\":\"");
-    crate::json::escape_into(s, &r.action);
-    s.push_str("\",\"message\":\"");
-    crate::json::escape_into(s, &r.message);
-    s.push_str("\",\"fields\":");
-    if crate::json::looks_like_object(&r.fields) {
-        crate::json::push_object_single_line(s, &r.fields);
-    } else {
-        s.push_str("{\"_raw\":\"");
-        crate::json::escape_into(s, &r.fields);
-        s.push_str("\"}");
-    }
-    s.push_str(",\"session\":\"");
-    crate::json::escape_into(s, &r.session);
-    s.push_str("\",\"file\":\"");
-    crate::json::escape_into(s, &r.file);
-    s.push_str("\",\"line\":");
-    s.push_str(&r.line.to_string());
-    s.push_str(",\"thread\":");
-    s.push_str(&r.thread_id.to_string());
-    s.push_str(",\"duration_ns\":");
-    s.push_str(&r.duration_ns.to_string());
-    s.push('}');
-}
-
 fn contains_ci(hay: &str, needle: &str) -> bool {
     let h = hay.as_bytes();
     let n = needle.as_bytes();
@@ -160,25 +118,20 @@ fn contains_ci(hay: &str, needle: &str) -> bool {
     false
 }
 
-pub(crate) struct Matcher<'a> {
+pub struct Matcher<'a> {
     q: &'a Query,
     needle: String,
 }
 
 impl<'a> Matcher<'a> {
-    pub(crate) fn new(q: &'a Query) -> Self {
+    pub fn new(q: &'a Query) -> Self {
         Matcher {
             q,
             needle: q.keyword.to_ascii_lowercase(),
         }
     }
 
-    pub(crate) fn matches(&self, r: &Record) -> bool {
-        if let Some(k) = self.q.kind {
-            if r.kind != k {
-                return false;
-            }
-        }
+    pub fn matches(&self, r: &Record) -> bool {
         if let Some(min) = self.q.min_level {
             if r.level < min {
                 return false;
@@ -195,18 +148,13 @@ impl<'a> Matcher<'a> {
         if self.q.to_ns > 0 && r.ts_ns > self.q.to_ns {
             return false;
         }
-        if !self.q.action_prefix.is_empty() && !r.action.starts_with(&self.q.action_prefix) {
+        if !self.q.target_prefix.is_empty() && !r.target.starts_with(&self.q.target_prefix) {
             return false;
-        }
-        if let Some(ref session) = self.q.session {
-            if &r.session != session {
-                return false;
-            }
         }
         if self.needle.is_empty() {
             return true;
         }
-        contains_ci(&r.action, &self.needle)
+        contains_ci(&r.target, &self.needle)
             || contains_ci(&r.message, &self.needle)
             || contains_ci(&r.fields, &self.needle)
             || contains_ci(&r.file, &self.needle)
@@ -214,7 +162,7 @@ impl<'a> Matcher<'a> {
 }
 
 /// Hard cap on records decoded for one page. MCP `triage` scans up to 10000.
-pub(crate) const MAX_PAGE_LIMIT: usize = 10_000;
+pub const MAX_PAGE_LIMIT: usize = 10_000;
 
 pub fn query(dir: &Path, q: &Query) -> std::io::Result<Page> {
     match q.order {
@@ -401,7 +349,7 @@ fn query_newest(dir: &Path, q: &Query) -> std::io::Result<Page> {
 }
 
 fn scan_segment(
-    seg: &crate::reader::SegmentInfo,
+    seg: &eglc_storage::reader::SegmentInfo,
     len: u64,
     matcher: &Matcher,
     bound: Option<&RevBound>,
@@ -421,5 +369,5 @@ fn scan_segment(
 }
 
 pub fn stats(dir: &Path, dropped: u64) -> std::io::Result<Stats> {
-    crate::reader::collect_stats(dir, dropped)
+    eglc_storage::reader::collect_stats(dir, dropped)
 }

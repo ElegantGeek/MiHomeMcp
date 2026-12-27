@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Sparse per-segment index.
 //!
 //! Every `INDEX_STRIDE` frames the writer appends a 32-byte checkpoint to

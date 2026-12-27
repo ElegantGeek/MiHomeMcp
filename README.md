@@ -1,4 +1,4 @@
-# 米家 MCP（EG-MiHomeMcp）v1.5.5
+# 米家 MCP（EG-MiHomeMcp）v1.6.0
 
 把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
 
@@ -10,6 +10,10 @@
 - 只注入米家 App（`com.xiaomi.smarthome`），不另起独立 App 进程，不访问小米云端接口，不直连设备局域网/蓝牙协议。
 - **统一米家原生控制器**：所有设备控制、状态读取、房间列表全部交给米家 App 自身的 `XmPluginHostApi` / `DeviceController`，由米家按设备自身能力树（MIoT Spec）路由，**不按设备型号/品类写适配分支**，支持米家支持的各类设备。
 - 覆盖：设备列表、设备状态、设备控制（开关/亮度/色温/温度/模式/任意可写属性/任意动作）、设备能力树、任意可读属性读取、房间列表、传感器读数、小爱音箱原生点歌/播控/音量/播报。
+- **v1.6.0 更新（仅 SDK 对接升级，设置面板与视觉保持 1:1 不变）**：
+  - 保活对接 **EGK 4.0.0**（LSPosed 模式，复用米家已有前台服务，固定通知模板「米家 服务 / 后台保活运行中 / 停止保活」）。
+  - MCP 服务端对接 **EGM 0.4.0**（Streamable HTTP，强制 Bearer Token，回环/全部网卡两种网络模式，AI 客户端接入提示词改由宿主自行拼装）。
+  - 日志对接 **EGLC 0.17.0**（统一结构化日志：级别 / target / message / fields，自动清理旧分段，导出路径由宿主指定）。
 - **v1.5.4 新增**：
   - 新增通用 `get_device_properties`：不依赖设备型号，读取能力树中任意可读属性，支持按属性名筛选或 `siid+piid` 精确读取；序列号/MAC/SSID/UUID 等敏感标识默认脱敏，`includeSensitive` 显式开启才返回原值。
   - `get_device_state` 补充小爱音箱播放状态（`playingState`/`playingStateName`）、音量、静音，附加读数在 `extra` 中透传。
@@ -69,7 +73,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 ## 安装（使用 Release APK）
 
 - 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.621）。
-- 当前版本 **v1.5.5（versionCode 23）**。从 Release 下载安装 `米家MCP-v1.5.5.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 当前版本 **v1.6.0（versionCode 24）**。从 Release 下载安装 `米家MCP-v1.6.0.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
 - 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
 - 客户端接入示例（Streamable HTTP）：
 
@@ -89,7 +93,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 
 ## 从源码构建
 
-环境：JDK 17、Android SDK（platform 35 / build-tools 35.0.0）、Gradle 8.13+、Rust 工具链与 Android NDK 27.2（仅重新编译日志 JNI 库时需要）。
+环境：JDK 17、Android SDK（platform 35 / build-tools 35.0.0）、Gradle 8.13+、Rust 工具链与 Android NDK（cargo-ndk；仅重新编译日志 JNI 库时需要）。
 
 ```bash
 export JAVA_HOME=/path/to/jdk-17
@@ -98,7 +102,7 @@ export PATH="$JAVA_HOME/bin:$HOME/.cargo/bin:$PATH"
 
 # 1)（可选）重新编译 EGLC JNI 桥，产物为 app/src/main/jniLibs/arm64-v8a/libmihome_eglc.so
 cd rust/mihome-mcp-rs
-ANDROID_NDK_HOME=/path/to/android-sdk/ndk/27.2.12479018 \
+ANDROID_NDK_HOME=/path/to/android-sdk/ndk/28.2.13676358 \
   cargo ndk -t arm64-v8a -o ../../app/src/main/jniLibs build --release --lib
 cd ../..
 
@@ -108,7 +112,7 @@ gradle assembleRelease
 
 产物：`app/build/outputs/apk/release/app-release.apk`。
 
-- 仓库预置了构建所需的第三方/作者组件：`app/libs/`（EGM 服务端 SDK 0.2.0 patched AAR、EGK 3.2.0 JAR、Kotlin stdlib/reflect、annotations）与 `app/src/main/jniLibs/`（EGLC JNI）。它们归各自作者所有，按其各自许可使用。
+- 仓库预置了构建所需的第三方/作者组件：`app/libs/`（EGM 服务端 SDK 0.4.0 patched AAR、EGK 4.0.0 JAR、Kotlin stdlib/reflect、annotations）、`app/src/main/jniLibs/`（EGLC 0.17.0 JNI）与 `rust/`（EGLC 0.17.0 源码及 JNI 桥）。它们归各自作者所有，按其各自许可使用（EGLC 0.17.0 为 MIT，EGM/EGK 按其仓库许可）。
 - `local.properties`、`build/`、`*.apk`、签名 keystore 等已列入 `.gitignore`，不会被提交。
 
 ## 安全说明

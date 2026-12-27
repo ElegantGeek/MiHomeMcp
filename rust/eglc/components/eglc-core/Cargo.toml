@@ -1,0 +1,19 @@
+[package]
+name = "eglc-core"
+version = "0.17.0"
+edition = "2021"
+license = "MIT"
+authors = ["ElegantGeek"]
+repository = "https://github.com/ElegantGeek/eglc"
+publish = false
+
+[features]
+default = []
+log-bridge = ["dep:log"]
+panic-hook = []
+
+[dependencies]
+eglc-export = { path = "../eglc-export" }
+eglc-query = { path = "../eglc-query" }
+eglc-storage = { path = "../eglc-storage" }
+log = { version = "0.4", optional = true, default-features = false, features = ["std"] }

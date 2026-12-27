@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Writer sink abstraction.
 //!
 //! `Sink::Sync` is the original caller-thread writer. `Sink::Async` places
@@ -11,12 +13,12 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use crate::record::Record;
+use crate::model::Record;
 use crate::writer::Writer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Failure {
+pub enum Failure {
     None = 0,
     QueueFull = 1,
     Io = 2,
@@ -46,7 +48,7 @@ impl Failure {
     }
 }
 
-pub(crate) struct Counters {
+pub struct Counters {
     queued: AtomicUsize,
     dropped: AtomicU64,
     failed_writes: AtomicU64,
@@ -54,8 +56,14 @@ pub(crate) struct Counters {
     last_failure_ns: AtomicU64,
 }
 
+impl Default for Counters {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Counters {
-    pub(crate) fn new() -> Counters {
+    pub fn new() -> Counters {
         Counters {
             queued: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
@@ -76,7 +84,7 @@ impl Counters {
     fn fail(&self, failure: Failure) {
         self.last_failure.store(failure as u8, Ordering::Relaxed);
         self.last_failure_ns
-            .store(crate::now_ns(), Ordering::Relaxed);
+            .store(crate::time::now_ns(), Ordering::Relaxed);
     }
 
     fn drop_record(&self, failure: Failure) {
@@ -84,29 +92,29 @@ impl Counters {
         self.fail(failure);
     }
 
-    pub(crate) fn reject(&self, failure: Failure) {
+    pub fn reject(&self, failure: Failure) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
         self.failed_writes.fetch_add(1, Ordering::Relaxed);
         self.fail(failure);
     }
 
-    pub(crate) fn queued(&self) -> usize {
+    pub fn queued(&self) -> usize {
         self.queued.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn dropped(&self) -> u64 {
+    pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn failed_writes(&self) -> u64 {
+    pub fn failed_writes(&self) -> u64 {
         self.failed_writes.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn last_failure(&self) -> &'static str {
+    pub fn last_failure(&self) -> &'static str {
         Failure::from_u8(self.last_failure.load(Ordering::Relaxed)).label()
     }
 
-    pub(crate) fn last_failure_ns(&self) -> u64 {
+    pub fn last_failure_ns(&self) -> u64 {
         self.last_failure_ns.load(Ordering::Relaxed)
     }
 }
@@ -119,7 +127,7 @@ enum Command {
     Shutdown(mpsc::Sender<io::Result<()>>),
 }
 
-pub(crate) struct AsyncSink {
+pub struct AsyncSink {
     tx: SyncSender<Command>,
     counters: Arc<Counters>,
     join: Mutex<Option<JoinHandle<()>>>,
@@ -219,17 +227,13 @@ fn worker(mut writer: Writer, rx: Receiver<Command>, counters: Arc<Counters>) {
     let _ = writer.flush_buffer();
 }
 
-pub(crate) enum Sink {
+pub enum Sink {
     Sync(Mutex<Writer>),
     Async(AsyncSink),
 }
 
 impl Sink {
-    pub(crate) fn new(
-        writer: Writer,
-        queue_capacity: usize,
-        counters: Arc<Counters>,
-    ) -> io::Result<Sink> {
+    pub fn new(writer: Writer, queue_capacity: usize, counters: Arc<Counters>) -> io::Result<Sink> {
         if queue_capacity == 0 {
             Ok(Sink::Sync(Mutex::new(writer)))
         } else {
@@ -241,7 +245,7 @@ impl Sink {
         }
     }
 
-    pub(crate) fn write(&self, record: &Record, counters: &Counters) -> io::Result<()> {
+    pub fn write(&self, record: &Record, counters: &Counters) -> io::Result<()> {
         match self {
             Sink::Sync(writer) => {
                 let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -279,7 +283,7 @@ impl Sink {
         }
     }
 
-    pub(crate) fn flush(&self) -> io::Result<()> {
+    pub fn flush(&self) -> io::Result<()> {
         match self {
             Sink::Sync(writer) => {
                 let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -289,7 +293,7 @@ impl Sink {
         }
     }
 
-    pub(crate) fn clear_before(&self, before_ns: u64) -> io::Result<u64> {
+    pub fn clear_before(&self, before_ns: u64) -> io::Result<u64> {
         match self {
             Sink::Sync(writer) => {
                 let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -300,7 +304,7 @@ impl Sink {
         }
     }
 
-    pub(crate) fn clear_all(&self) -> io::Result<u64> {
+    pub fn clear_all(&self) -> io::Result<u64> {
         match self {
             Sink::Sync(writer) => {
                 let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -310,7 +314,7 @@ impl Sink {
         }
     }
 
-    pub(crate) fn is_async(&self) -> bool {
+    pub fn is_async(&self) -> bool {
         matches!(self, Sink::Async(_))
     }
 }

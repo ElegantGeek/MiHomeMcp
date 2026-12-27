@@ -11,8 +11,8 @@ android {
         applicationId 'com.elegantgeek.mihomemcp'
         minSdk 31
         targetSdk 35
-        versionCode 23
-        versionName '1.5.5'
+        versionCode 24
+        versionName '1.6.0'
     }
 
     buildFeatures {
@@ -51,9 +51,9 @@ android {
 
 dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
-    implementation files('libs/egm-0.2.0-patched.aar')
-    implementation files('libs/egk-3.2.0.jar')
-    implementation files('libs/egk-xposed-3.2.0.jar')
+    implementation files('libs/egm-0.4.0-patched.aar')
+    implementation files('libs/egk-4.0.0.jar')
+    implementation files('libs/egk-xposed-4.0.0.jar')
     implementation files('libs/kotlin-stdlib-2.4.20.jar')
     implementation files('libs/kotlin-reflect-2.4.20.jar')
     implementation files('libs/annotations-23.0.0.jar')

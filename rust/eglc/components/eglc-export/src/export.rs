@@ -5,8 +5,9 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use crate::query::{record_json, Matcher, Order, Query, MAX_PAGE_LIMIT};
-use crate::reader::visit;
+use eglc_query::{Matcher, Order, Query, MAX_PAGE_LIMIT};
+use eglc_storage::reader::visit;
+use eglc_storage::{record_json, Record};
 
 /// Streams matches into `out_path` as JSONL. Returns the number of records.
 /// The file is created/truncated; parent directories must already exist.
@@ -26,7 +27,7 @@ pub fn export_new(dir: &Path, q: &Query, out_path: &Path) -> io::Result<u64> {
     stream(dir, q, file)
 }
 
-fn write_line<W: Write>(w: &mut W, rec: &crate::record::Record) -> io::Result<()> {
+fn write_line<W: Write>(w: &mut W, rec: &Record) -> io::Result<()> {
     let mut line = String::with_capacity(200);
     record_json(&mut line, rec);
     writeln!(w, "{}", line)
@@ -65,7 +66,7 @@ fn stream(dir: &Path, q: &Query, file: File) -> io::Result<u64> {
             page_q.limit = MAX_PAGE_LIMIT;
             let mut count: u64 = 0;
             loop {
-                let page = crate::query::query(dir, &page_q)?;
+                let page = eglc_query::query(dir, &page_q)?;
                 for rec in &page.items {
                     write_line(&mut w, rec)?;
                     count += 1;

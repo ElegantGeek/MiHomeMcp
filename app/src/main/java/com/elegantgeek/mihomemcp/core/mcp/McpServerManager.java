@@ -3,7 +3,6 @@ package com.elegantgeek.mihomemcp.core.mcp;
 import android.content.Context;
 import android.os.Looper;
 
-import com.elegantgeek.egm.EgmClientPrompt;
 import com.elegantgeek.egm.EgmNetworkAddress;
 import com.elegantgeek.egm.EgmNetworkInterface;
 import com.elegantgeek.egm.EgmNetworks;
@@ -23,7 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * MCP Streamable HTTP 服务生命周期管理（模块进程内单例）。
  *
- * <p>协议层使用 EGM（Elegant Geek MCP Server SDK 0.2.0，AAR），业务工具通过
+ * <p>协议层使用 EGM（Elegant Geek MCP Server SDK 0.4.0，AAR），业务工具通过
  * {@code @EgmTool} 注册在 {@code EgmTools}，执行仍复用 Java 侧
  * {@link McpProviderBackend} 与米家中继链路；日志统一写入 EGLC。</p>
  */
@@ -257,7 +256,7 @@ public final class McpServerManager {
             int port = isRunning() ? runningPort() : McpServerConfig.port(app);
             String token = McpServerConfig.token(app);
             List<String> addrs = localIpv4();
-            return EgmClientPrompt.INSTANCE.build(mode, addrs, port, "/mcp", token,
+            return EgmClientPrompt.build(mode, addrs, port, "/mcp", token,
                     EgmNetworks.INSTANCE.allAddresses());
         } catch (Throwable t) {
             return "";

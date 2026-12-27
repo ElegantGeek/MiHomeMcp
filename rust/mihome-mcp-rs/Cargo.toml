@@ -4,6 +4,9 @@ version = "1.1.0"
 edition = "2021"
 description = "MiHome MCP logging bridge built on EGLC (Elegant Geek Log Core)"
 license = "AGPL-3.0-or-later"
+# 仓库内 src/bin/mock_server.rs 为早期遗留桩（其 MCP 后端实现不在本仓库，
+# 且未声明 tokio/rmcp 等依赖），不参与编译。
+autobins = false
 
 [lib]
 name = "mihome_eglc"

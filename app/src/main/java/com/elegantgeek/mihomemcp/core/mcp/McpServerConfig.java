@@ -48,7 +48,7 @@ public final class McpServerConfig {
         prefs(ctx).edit().putBoolean(KEY_BIND_ALL, bindAll).commit();
     }
 
-    /** 读取或生成 API token（0.2.0：egm_+base64url(32B)；旧版 16 位十六进制 token 仍兼容）。 */
+    /** 读取或生成 API token（0.4.0：egm_+base64url(32B)；历史 16 位十六进制 token 仍兼容读取）。 */
     public static synchronized String token(Context ctx) {
         SharedPreferences sp = prefs(ctx);
         String t = sp.getString(KEY_TOKEN, "");

@@ -36,7 +36,7 @@ public final class EgkBridge {
             if (sInstalled) return;
             sInstalled = true;
             try {
-                // EGK 3.2.0 固定通知模板：标题「米家 服务」、正文「后台保活运行中」、按钮「停止保活」；
+                // EGK 4.0.0 固定通知模板：标题「米家 服务」、正文「后台保活运行中」、按钮「停止保活」；
                 // 旧的自定义文案 API（notificationTitle / notificationActionLabel / contentProvider）已废弃被忽略，不再调用。
                 EgkConfig cfg = new EgkConfig.Builder()
                         .autoServiceClass()

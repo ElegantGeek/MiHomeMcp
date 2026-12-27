@@ -1,13 +1,13 @@
-//! MiHome MCP EGLC JNI bridge.
+//! MiHome MCP EGLC 0.17.0 JNI bridge.
 //!
-//! All module logs are written through EGLC (event + diag streams), and the
-//! panel reads the recent diagnostics through the same Core handle. One Core
-//! per process (module app process); hook-process logs arrive via Provider.
+//! 全部记录写入同一个结构化日志流（级别 / target / message / fields /
+//! 源位置 / 线程），面板通过同一 Core 句柄查询最近记录。一进程一个 Core；
+//! hook 进程的日志由 Provider 另行接入。本宿主不使用 log 宏与 panic hook。
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use eglc::{Config, Core, Kind, Level, Order, Phase, Query};
+use eglc::{Config, Core, Level, Order, Query};
 
 static CORE: OnceLock<Mutex<Option<Core>>> = OnceLock::new();
 static LAST_ERR: Mutex<String> = Mutex::new(String::new());
@@ -23,12 +23,11 @@ fn set_err(msg: impl Into<String>) -> i32 {
     -1
 }
 
-fn open(dirs: &str, app_id: &str, app_version: &str) -> i32 {
+fn open(dir: &str, app_id: &str, app_version: &str) -> i32 {
     let cfg = Config {
-        dir: PathBuf::from(dirs),
+        dir: PathBuf::from(dir),
         app_id: app_id.to_string(),
-        app_version: app_version.to_string(),
-        process_tag: "main".to_string(),
+        min_level: Level::Info,
         max_file_bytes: 8 * 1024 * 1024,
         max_files: 8,
         max_age_days: 14,
@@ -38,6 +37,13 @@ fn open(dirs: &str, app_id: &str, app_version: &str) -> i32 {
     };
     match Core::open(cfg) {
         Ok(core) => {
+            // 0.17.0 Config 已无 app_version 字段：打开后把版本号记入首条 info 记录。
+            let fields = if app_version.trim().is_empty() {
+                String::from("{}")
+            } else {
+                serde_json::json!({ "app_version": app_version }).to_string()
+            };
+            let _ = core.info("app", "eglc core initialized", &fields);
             if let Ok(mut slot) = core_slot().lock() {
                 *slot = Some(core);
             }
@@ -118,7 +124,7 @@ mod jni_bridge {
 
     #[no_mangle]
     pub extern "system" fn Java_com_elegantgeek_mihomemcp_core_log_EgLc_nativeLastError(
-        mut env: JNIEnv,
+        env: JNIEnv,
         _class: JClass,
     ) -> jstring {
         let msg = LAST_ERR
@@ -126,24 +132,6 @@ mod jni_bridge {
             .map(|e| e.clone())
             .unwrap_or_else(|_| "last_error lock poisoned".to_string());
         new_jstr(&env, &msg)
-    }
-
-    #[no_mangle]
-    pub extern "system" fn Java_com_elegantgeek_mihomemcp_core_log_EgLc_nativeEvent(
-        mut env: JNIEnv,
-        _class: JClass,
-        action: JString,
-        phase: JString,
-        message: JString,
-        fields: JString,
-    ) -> jint {
-        let action = jstr(&mut env, &action);
-        let phase_s = jstr(&mut env, &phase);
-        let message = jstr(&mut env, &message);
-        let fields = jstr(&mut env, &fields);
-        let phase = Phase::parse(&phase_s).unwrap_or(Phase::Info);
-        let fields = if fields.trim().is_empty() { "{}" } else { fields.as_str() };
-        with_core(-1, |core| core.event(&action, phase, &message, fields).map(|_| 0))
     }
 
     #[no_mangle]
@@ -160,31 +148,21 @@ mod jni_bridge {
         let fields = jstr(&mut env, &fields);
         let level = Level::from_u8(level.clamp(0, 5) as u8);
         let fields = if fields.trim().is_empty() { "{}" } else { fields.as_str() };
-        with_core(-1, |core| {
-            core.diag(level, &target, &message, fields).map(|_| 0)
-        })
+        with_core(-1, |core| core.log(level, &target, &message, fields).map(|_| 0))
     }
 
     #[no_mangle]
     pub extern "system" fn Java_com_elegantgeek_mihomemcp_core_log_EgLc_nativeQuery(
         mut env: JNIEnv,
         _class: JClass,
-        kind: JString,
         keyword: JString,
         cursor: JString,
         limit: jint,
         newest: jboolean,
     ) -> jstring {
-        let kind_s = jstr(&mut env, &kind);
         let keyword = jstr(&mut env, &keyword);
         let cursor = jstr(&mut env, &cursor);
-        let kind = match kind_s.to_ascii_lowercase().as_str() {
-            "event" => Some(Kind::Event),
-            "diag" => Some(Kind::Diag),
-            _ => None,
-        };
         let q = Query {
-            kind,
             keyword,
             cursor: if cursor.trim().is_empty() { None } else { Some(cursor) },
             limit: if limit <= 0 { 200 } else { limit as usize },
@@ -192,7 +170,7 @@ mod jni_bridge {
             ..Query::default()
         };
         let json = with_core(
-            String::from("{\"items\":[],\"has_more\":false,\"count\":0}"),
+            String::from("{\"items\":[],\"has_more\":false,\"next_cursor\":null,\"count\":0}"),
             |core| core.query(&q).map(|page| page.to_json()),
         );
         new_jstr(&env, &json)
@@ -200,7 +178,7 @@ mod jni_bridge {
 
     #[no_mangle]
     pub extern "system" fn Java_com_elegantgeek_mihomemcp_core_log_EgLc_nativeStats(
-        mut env: JNIEnv,
+        env: JNIEnv,
         _class: JClass,
     ) -> jstring {
         let json = with_core(
@@ -222,14 +200,20 @@ mod jni_bridge {
         new_jstr(&env, &json)
     }
 
+    /// 导出全部记录到宿主持定的绝对路径（创建/截断）；成功返回该路径，失败返回空串。
     #[no_mangle]
-    pub extern "system" fn Java_com_elegantgeek_mihomemcp_core_log_EgLc_nativeExportDefault(
+    pub extern "system" fn Java_com_elegantgeek_mihomemcp_core_log_EgLc_nativeExport(
         mut env: JNIEnv,
         _class: JClass,
+        out_path: JString,
     ) -> jstring {
+        let out_path = jstr(&mut env, &out_path);
         let path = with_core(String::new(), |core| {
-            core.export_default(&Query::default(), "MiHomeMcp")
-                .map(|(p, _count)| p.to_string_lossy().into_owned())
+            if out_path.trim().is_empty() {
+                return Ok(String::new());
+            }
+            core.export(&Query::default(), &PathBuf::from(&out_path))
+                .map(|_| out_path.clone())
         });
         new_jstr(&env, &path)
     }

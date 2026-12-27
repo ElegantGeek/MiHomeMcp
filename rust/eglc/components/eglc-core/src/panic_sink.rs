@@ -1,18 +1,15 @@
-//! Independent fatal/crash sink.
-//!
-//! A panic can happen while the normal writer lock is held, or while a bounded
-//! async queue is full. The crash sink therefore has its own file and its own
-//! mutex; it never waits behind the normal writer. Its files use the same
-//! `LGC1` frame format and are found by the normal reader, so a fatal record is
-//! still visible through `Core::query`.
+//! Optional panic sink. Uses its own file and mutex so a panic while the normal
+//! writer lock is held (or the async queue is full) can still persist a Fatal
+//! record in the same LGC1 format.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use crate::format::{encode, validate_record};
-use crate::record::Record;
-use crate::writer::sanitize;
+use eglc_storage::format::{encode, validate_record};
+use eglc_storage::time::now_ns;
+use eglc_storage::writer::sanitize;
+use eglc_storage::Record;
 
 const CRASH_SEGMENT_BYTES: u64 = 256 * 1024;
 
@@ -43,7 +40,7 @@ impl CrashWriter {
         self.file = None;
         self.path = None;
         self.bytes = 0;
-        let ts_ms = crate::now_ns() / 1_000_000;
+        let ts_ms = now_ns() / 1_000_000;
         for _ in 0..200 {
             let name = format!(
                 "{:013}-crash-{:04}-{}-{}-{}.lgc",
@@ -94,7 +91,6 @@ impl CrashWriter {
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "crash sink is not open"))?;
         file.write_all(&frame)?;
-        // Fatal records are rare; pay for durability here instead of batching.
         file.sync_data()?;
         self.bytes += frame.len() as u64;
         Ok(())

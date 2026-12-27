@@ -32,7 +32,41 @@ dependencies = [
 
 [[package]]
 name = "eglc"
-version = "0.16.0"
+version = "0.17.0"
+dependencies = [
+ "eglc-core",
+ "eglc-export",
+ "eglc-query",
+ "eglc-storage",
+]
+
+[[package]]
+name = "eglc-core"
+version = "0.17.0"
+dependencies = [
+ "eglc-export",
+ "eglc-query",
+ "eglc-storage",
+]
+
+[[package]]
+name = "eglc-export"
+version = "0.17.0"
+dependencies = [
+ "eglc-query",
+ "eglc-storage",
+]
+
+[[package]]
+name = "eglc-query"
+version = "0.17.0"
+dependencies = [
+ "eglc-storage",
+]
+
+[[package]]
+name = "eglc-storage"
+version = "0.17.0"
 
 [[package]]
 name = "itoa"

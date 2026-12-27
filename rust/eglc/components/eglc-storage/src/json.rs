@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Minimal JSON string escaping and object validation so the core needs no
 //! serde dependency.
 
@@ -206,119 +208,6 @@ impl<'a> Parser<'a> {
             }
         }
     }
-}
-
-/// Ranges of top-level object values plus their decoded keys. Used by the
-/// privacy allowlist; `None` means the whole object is invalid.
-pub(crate) fn object_entries(s: &str) -> Option<Vec<(String, std::ops::Range<usize>)>> {
-    let s = s.trim();
-    let mut p = Parser {
-        b: s.as_bytes(),
-        i: 0,
-    };
-    if p.b.get(p.i) != Some(&b'{') {
-        return None;
-    }
-    p.i += 1;
-    p.ws();
-    let mut out = Vec::new();
-    if p.b.get(p.i) == Some(&b'}') {
-        p.i += 1;
-        p.ws();
-        return if p.i == p.b.len() { Some(out) } else { None };
-    }
-    loop {
-        let key_start = p.i;
-        if !p.string() {
-            return None;
-        }
-        let key_end = p.i;
-        let key = decode_string(&s.as_bytes()[key_start..key_end])?;
-        p.ws();
-        if p.b.get(p.i) != Some(&b':') {
-            return None;
-        }
-        p.i += 1;
-        p.ws();
-        let value_start = p.i;
-        if !p.value(1) {
-            return None;
-        }
-        let value_end = p.i;
-        out.push((key, value_start..value_end));
-        p.ws();
-        match p.b.get(p.i) {
-            Some(b',') => {
-                p.i += 1;
-                p.ws();
-                if p.b.get(p.i) == Some(&b'}') {
-                    return None;
-                }
-            }
-            Some(b'}') => {
-                p.i += 1;
-                p.ws();
-                return if p.i == p.b.len() { Some(out) } else { None };
-            }
-            _ => return None,
-        }
-    }
-}
-
-fn decode_string(raw: &[u8]) -> Option<String> {
-    if raw.first() != Some(&b'"') || raw.last() != Some(&b'"') || raw.len() < 2 {
-        return None;
-    }
-    let text = std::str::from_utf8(&raw[1..raw.len() - 1]).ok()?;
-    let bytes = text.as_bytes();
-    let mut out = String::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            match *bytes.get(i + 1)? {
-                b'"' => out.push('"'),
-                b'\\' => out.push('\\'),
-                b'/' => out.push('/'),
-                b'b' => out.push('\u{08}'),
-                b'f' => out.push('\u{0c}'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                b'u' => {
-                    let hex = text.get(i + 2..i + 6)?;
-                    let code = u16::from_str_radix(hex, 16).ok()?;
-                    if (0xD800..=0xDBFF).contains(&code) {
-                        let low_escape = text.get(i + 6..i + 12)?;
-                        if !low_escape.starts_with("\\u") {
-                            return None;
-                        }
-                        let low = u16::from_str_radix(&low_escape[2..], 16).ok()?;
-                        if !(0xDC00..=0xDFFF).contains(&low) {
-                            return None;
-                        }
-                        let combined =
-                            0x10000 + (((code as u32) - 0xD800) << 10) + ((low as u32) - 0xDC00);
-                        out.push(char::from_u32(combined)?);
-                        i += 12;
-                        continue;
-                    }
-                    if (0xDC00..=0xDFFF).contains(&code) {
-                        return None;
-                    }
-                    out.push(char::from_u32(code as u32)?);
-                    i += 6;
-                    continue;
-                }
-                _ => return None,
-            }
-            i += 2;
-        } else {
-            let ch = text[i..].chars().next()?;
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    Some(out)
 }
 
 /// Full object-level JSON syntax check. It rejects trailing commas, bad

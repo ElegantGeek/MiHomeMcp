@@ -1,16 +1,15 @@
 package com.elegantgeek.mihomemcp.core.mcp;
 
-import com.elegantgeek.egm.EgmClientPrompt;
 import com.elegantgeek.egm.EgmNetworkMode;
 import com.elegantgeek.egm.EgmServer;
 
 /**
- * EGM 服务器宿主封装：Java 侧 McpServerManager 通过它装配/启停 EGM Android AAR（0.2.0）。
- * start/stop 阻塞（EGM 约定），调用方必须在后台线程执行。
+ * EGM 服务器宿主封装：Java 侧 McpServerManager 通过它装配/启停 EGM Android AAR（0.4.0）。
+ * start/stop/destroy 阻塞（EGM 约定），调用方必须在后台线程执行。
  */
 public final class EgmHost {
     public static final String ENGINE_NAME = "egm";
-    public static final String SDK_VERSION = "egm-0.2.0";
+    public static final String SDK_VERSION = "egm-0.4.0";
 
     private static volatile EgmServer server;
     private static volatile String lastError = "";
@@ -34,10 +33,12 @@ public final class EgmHost {
             builder.setPort(port);
             builder.setPath("/mcp");
             builder.setMaxConcurrent(16);
+            builder.setShutdownTimeoutMs(10000);
             builder.addTool(new EgmTools(registry, backend, listener));
             EgmServer s = builder.build();
             s.start();
             server = s;
+            // 启动后从实例回读实际端口与 Bearer token（端口可能由系统分配，token 可能由 SDK 自动生成）
             Integer actual = s.getPort();
             actualPort = actual == null ? port : actual;
             String bearer = s.getBearerToken();
@@ -91,12 +92,12 @@ public final class EgmHost {
         return SDK_VERSION;
     }
 
-    /** SDK 生成的 AI 客户端配置提示词；未运行或生成失败返回 null。 */
+    /** SDK 生成的 AI 客户端配置提示词；未运行或生成失败返回 null。提示词由宿主自行拼装（0.4.0 无内置类）。 */
     public static String clientPrompt() {
         EgmServer s = server;
         if (s == null || !s.isRunning()) return null;
         try {
-            return EgmClientPrompt.INSTANCE.build(s);
+            return EgmClientPrompt.build(s);
         } catch (Throwable t) {
             return null;
         }

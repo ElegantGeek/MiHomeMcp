@@ -1,0 +1,11 @@
+[package]
+name = "eglc-query"
+version = "0.17.0"
+edition = "2021"
+license = "MIT"
+authors = ["ElegantGeek"]
+repository = "https://github.com/ElegantGeek/eglc"
+publish = false
+
+[dependencies]
+eglc-storage = { path = "../eglc-storage" }
