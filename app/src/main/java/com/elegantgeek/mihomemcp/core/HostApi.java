@@ -51,6 +51,9 @@ public final class HostApi {
                     if (McpServerConfig.MODE_SELECTED.equals(mode)) {
                         ips = rawIps != null ? McpServerConfig.validateSelectedIps(rawIps)
                                 : McpServerConfig.validSelectedIps(app);
+                        if (ips.isEmpty()) {
+                            throw new IllegalArgumentException("仅所选地址至少需要勾选一个 IPv4 地址（如 127.0.0.1），或改用全部网卡");
+                        }
                     } else if (rawIps != null) {
                         ips = McpServerConfig.validateSelectedIps(rawIps);
                     } else {

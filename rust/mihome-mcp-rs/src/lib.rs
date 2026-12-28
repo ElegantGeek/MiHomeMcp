@@ -4,7 +4,7 @@
 //! 源位置 / 线程），面板通过同一 Core 句柄查询最近记录。一进程一个 Core；
 //! hook 进程的日志由 Provider 另行接入。本宿主不使用 log 宏与 panic hook。
 //!
-//! 非 Rust 宿主桥红线（对应 eglc skill V0.18.0「非 Rust 宿主」与红线）：
+//! 非 Rust 宿主桥红线（对应 eglc skill V0.18.2「非 Rust 宿主」与红线）：
 //! - 每个 `extern "system"` JNI 入口都用 `catch_unwind` 包住，panic / 锁
 //!   poisoned 时按签名返回兜底值并把错误写入 `LAST_ERR`，绝不把 panic
 //!   穿过 FFI 边界带进 Java；

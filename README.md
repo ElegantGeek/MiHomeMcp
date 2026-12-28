@@ -1,4 +1,4 @@
-# 米家 MCP（EG-MiHomeMcp）v1.6.1
+# 米家 MCP（EG-MiHomeMcp）v1.6.2
 
 把米家 App 的设备能力通过标准 **MCP（Streamable HTTP + JSON-RPC 2.0）** 开放给任意 AI 客户端的 LSPosed 模块。
 
@@ -10,6 +10,11 @@
 - 只注入米家 App（`com.xiaomi.smarthome`），不另起独立 App 进程，不访问小米云端接口，不直连设备局域网/蓝牙协议。
 - **统一米家原生控制器**：所有设备控制、状态读取、房间列表全部交给米家 App 自身的 `XmPluginHostApi` / `DeviceController`，由米家按设备自身能力树（MIoT Spec）路由，**不按设备型号/品类写适配分支**，支持米家支持的各类设备。
 - 覆盖：设备列表、设备状态、设备控制（开关/亮度/色温/温度/模式/任意可写属性/任意动作）、设备能力树、任意可读属性读取、房间列表、传感器读数、小爱音箱原生点歌/播控/音量/播报。
+- **v1.6.2 更新（强制对齐 EGM 0.5.3、EGK 4.0.1、EGLC skill V0.18.2，视觉保持 1:1 不变）**：
+  - MCP 服务端升级 **EGM 0.5.3**：网络仅两种互斥模式 **仅所选地址 `Selected(ips)`（默认 `["127.0.0.1"]`，只绑勾选 IPv4、不再自动叠加回环、空选报错并阻止保存）/ 全部网卡 `All`（`0.0.0.0`，带风险提示）**；历史 `loopback` 配置自动迁移为 `selected + 127.0.0.1`。
+  - AI 接入提示词改用 SDK 0.5.3 内置 `EgmClientPrompt` 极简四段（固定头 + 端点 + 单独一行 `端口：<port>` + `Authorization`），不再由宿主自拼；`All` 端点按契约原样为 `http://0.0.0.0:<port>/mcp`。
+  - 保活 SDK 升级 **EGK 4.0.1**（`egk-4.0.1.jar` / `egk-xposed-4.0.1.jar`）；设置面板新增「后台保活 · 系统白名单（保活前置）」三步引导（`Egk.powerGuideSteps()` / `Egk.openPowerGuideStep()`：允许后台运行/关闭省电优化、允许自启动、最近任务加锁），跳转失败显示手动路径。
+  - 日志 JNI 桥与 vendored EGLC 0.17.0 对齐 **eglc skill V0.18.2** 非 Rust 宿主边界（全入口 `catch_unwind`、查询/导出/统计前 flush、重复初始化幂等、自动清理保持开启）。
 - **v1.6.1 更新（补齐 EGM 0.4.0 网络三模式并对齐最新 EGK / EGLC skill，视觉保持 1:1 不变）**：
   - 设置面板「网络访问」改为 **仅本机回环 / 仅所选地址 / 全部网卡** 三模式：所选地址由 `EgmNetworks.list()` 枚举 IPv4 网卡后勾选，逐项经 `EgmNetworks.validateIpLiteral()` 校验（拒绝 IPv6 / 主机名 / 0.0.0.0 / 链路本地 / 组播 / 广播）；未勾选任何地址时自动退化为仅本机回环；全部网卡模式在 UI 与文档中带风险提示（仅可信网络使用，仍强制 Bearer Token）。
   - 日志 JNI 桥（EGLC 0.17.0）对齐最新 eglc skill：全部 JNI 入口 `catch_unwind` 兜底、查询/导出/统计前 flush、重复初始化幂等。
@@ -77,7 +82,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 ## 安装（使用 Release APK）
 
 - 设备要求：Android 12+（minSdk 31），已安装并启用 **LSPosed**（libxposed API 102），米家 App（`com.xiaomi.smarthome`，开发与验证基于 11.11.621）。
-- 当前版本 **v1.6.1（versionCode 25）**。从 Release 下载安装 `米家MCP-v1.6.1.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
+- 当前版本 **v1.6.2（versionCode 26）**。从 Release 下载安装 `米家MCP-v1.6.2.apk`（文件名以 Release 页面为准），在 LSPosed 管理器中启用模块并勾选作用域 **米家**，然后强行停止并重新打开米家。
 - 米家「我的 → 设置 → 米家 MCP」进入设置面板：启用服务、查看端口（默认 `8766`）与访问 Token、复制 AI 客户端接入提示词。
 - 客户端接入示例（Streamable HTTP）：
 
@@ -93,7 +98,7 @@ AI 客户端 ──(MCP / Streamable HTTP, Bearer Token)──▶ 米家进程�
 }
 ```
 
-- 默认仅监听本机回环（`127.0.0.1`）；可在面板「网络访问」选择「仅所选地址」（只监听勾选的 IPv4 地址 + 本机回环，未勾选时退化为仅本机回环）或「全部网卡」（绑定 `0.0.0.0`）。**全部网卡模式有风险，仅在可信网络使用**，仍强制 Bearer Token。
+- 默认「仅所选地址」且默认勾选 `127.0.0.1`（仅本机访问）；可在面板「网络访问」勾选要监听的 IPv4 地址（只绑定勾选地址，不自动叠加回环；需要本机访问请勾选 `127.0.0.1`；未勾选任何地址时不允许保存）或切换「全部网卡」（绑定 `0.0.0.0`）。**全部网卡模式有风险，仅在可信网络使用**，仍强制 Bearer Token。
 
 ## 从源码构建
 
@@ -116,7 +121,7 @@ gradle assembleRelease
 
 产物：`app/build/outputs/apk/release/app-release.apk`。
 
-- 仓库预置了构建所需的第三方/作者组件：`app/libs/`（EGM 服务端 SDK 0.4.0 patched AAR、EGK 4.0.0 JAR、Kotlin stdlib/reflect、annotations）、`app/src/main/jniLibs/`（EGLC 0.17.0 JNI）与 `rust/`（EGLC 0.17.0 源码及 JNI 桥）。它们归各自作者所有，按其各自许可使用（EGLC 0.17.0 为 MIT，EGM/EGK 按其仓库许可）。
+- 仓库预置了构建所需的第三方/作者组件：`app/libs/`（EGM 服务端 SDK 0.5.3 patched AAR、EGK 4.0.1 JAR 与 Xposed 层 JAR、Kotlin stdlib/reflect、annotations）、`app/src/main/jniLibs/`（EGLC 0.17.0 JNI）与 `rust/`（EGLC 0.17.0 源码及 JNI 桥）。它们归各自作者所有，按其各自许可使用（EGLC 0.17.0 为 MIT，EGM/EGK 按其仓库许可）。
 - `local.properties`、`build/`、`*.apk`、签名 keystore 等已列入 `.gitignore`，不会被提交。
 
 ## 安全说明
@@ -138,6 +143,21 @@ gradle assembleRelease
 - 本项目仅用于学习研究、技术交流和个人合法的智能家居自动化。使用者应自行遵守所在地区法律法规以及米家/小米相关用户协议与服务条款，不得用于任何违法、侵权或干扰他人设备的用途。
 - 通过本模块可执行真实的设备控制（开关、调光、空调、红外等），可能导致设备状态改变甚至产生安全/财产影响。请在非关键设备上充分测试，控制重要设备前自行确认风险。
 - 软件按“现状”提供，不附带任何明示或暗示的担保；因使用、修改或分发本项目造成的任何直接或间接损失，作者不承担责任。
+
+
+## 致谢与引用
+
+本项目使用了以下作者组件与开源软件，感谢各项目的作者与贡献者：
+
+- **EGM**（egm 0.5.3，Elegant Geek MCP Server SDK）：提供 Streamable HTTP MCP 服务端引擎、`@EgmTool` 注册、Bearer Token 与 `EgmClientPrompt` 一键接入提示词；本项目使用移除内置 `EgmNative` 的 patched AAR，由宿主模块按需提取加载 `libegm_jni.so`。
+- **EGK**（egk 4.0.1 / egk-xposed 4.0.1，Elegant Geek KeepAlive SDK）：LSPosed 模式下复用米家已有前台服务实现后台保活、固定通知模板与系统白名单引导（`EgkPowerGuide`）。
+- **EGLC**（eglc 0.17.0，Elegant Geek Log Core）：纯 Rust 结构化日志 SDK，含 `eglc-core`、`eglc-storage`、`eglc-query`、`eglc-export` 组件；本项目通过自建 `jni` 桥 crate 接入 Android 进程。
+- **libxposed API**（api 102.0.0）：LSPosed 模块编译期 API（`compileOnly`）。
+- **Kotlin 标准库与反射**（kotlin-stdlib 2.4.20、kotlin-reflect 2.4.20）：EGM / EGK SDK 运行时依赖。
+- **JetBrains Annotations**（annotations 23.0.0）：Kotlin 运行时注解依赖。
+- **JUnit**（junit 4.13.2）：单元测试框架（仅测试使用）。
+- **jni**（jni 0.21）与 **serde_json**（1）：EGLC JNI 桥与 JSON 序列化依赖。
+- **log**（log 0.4）：EGLC 可选 `log-bridge` feature 的 Rust 日志门面依赖。
 
 ## 许可证
 

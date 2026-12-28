@@ -26,10 +26,13 @@ public final class McpServerConfig {
     public static final String KEY_SELECTED_IPS = "selected_ips";
     public static final int DEFAULT_PORT = 8766;
 
-    /** EGM 0.4.0 网络三模式 wire 名称：仅回环 / 所选地址（叠加回环） / 全部网卡。 */
-    public static final String MODE_LOOPBACK = "loopback";
+    /** EGM 0.5.3 网络两模式 wire 名称：selected（仅勾选 IPv4，默认 127.0.0.1）/ all（0.0.0.0）。 */
     public static final String MODE_SELECTED = "selected";
     public static final String MODE_ALL = "all";
+    /** selected 默认地址（省略或旧配置迁移时使用；127.0.0.1 只是普通选项，不自动叠加）。 */
+    public static final String DEFAULT_SELECTED_IP = "127.0.0.1";
+    /** 历史已移除模式名：仅用于配置迁移，不再写入。 */
+    private static final String LEGACY_MODE_LOOPBACK = "loopback";
 
     private McpServerConfig() {}
 
@@ -56,34 +59,54 @@ public final class McpServerConfig {
         prefs(ctx).edit().putInt(KEY_PORT, p).commit();
     }
 
-    /** 规范化模式名（小写）；非法/未知返回 null。 */
+    /** 规范化模式名（小写）：仅接受 selected / all；历史 loopback 与未知值返回 null。 */
     public static String normalizeMode(String raw) {
         if (raw == null) return null;
         String m = raw.trim().toLowerCase(Locale.ROOT);
-        if (MODE_LOOPBACK.equals(m) || MODE_SELECTED.equals(m) || MODE_ALL.equals(m)) return m;
+        if (MODE_SELECTED.equals(m) || MODE_ALL.equals(m)) return m;
         return null;
     }
 
-    /** 读取配置的网络模式；旧版只有 bind_all 时自动迁移为 all / loopback。 */
+    /**
+     * 读取配置的网络模式。旧配置迁移：
+     * 历史 loopback → selected + 127.0.0.1；仅有 bind_all → all / selected；缺省 → selected。
+     */
     public static String networkMode(Context ctx) {
         SharedPreferences sp = prefs(ctx);
-        String mode = normalizeMode(sp.getString(KEY_NETWORK_MODE, ""));
+        String raw = sp.getString(KEY_NETWORK_MODE, "");
+        String mode = normalizeMode(raw);
         if (mode != null) return mode;
-        return sp.getBoolean(KEY_BIND_ALL, false) ? MODE_ALL : MODE_LOOPBACK;
+        if (raw != null && LEGACY_MODE_LOOPBACK.equals(raw.trim().toLowerCase(Locale.ROOT))) {
+            return MODE_SELECTED;
+        }
+        return sp.getBoolean(KEY_BIND_ALL, false) ? MODE_ALL : MODE_SELECTED;
     }
 
     public static void setNetworkMode(Context ctx, String mode) {
         String m = normalizeMode(mode);
-        if (m == null) m = MODE_LOOPBACK;
+        if (m == null) m = MODE_SELECTED;
         prefs(ctx).edit()
                 .putString(KEY_NETWORK_MODE, m)
                 .putBoolean(KEY_BIND_ALL, MODE_ALL.equals(m))
                 .commit();
     }
 
-    /** 读取已保存的 selected 地址（原样，不校验；启动/展示用 {@link #validSelectedIps}）。 */
+    /**
+     * 读取已保存的 selected 地址：省略 / 历史空选 / 历史 loopback 迁移时沿用默认 ["127.0.0.1"]；
+     * 启动与展示前再经 {@link #validSelectedIps} 过滤。
+     */
     public static List<String> selectedIps(Context ctx) {
-        return parseIps(prefs(ctx).getString(KEY_SELECTED_IPS, "[]"));
+        SharedPreferences sp = prefs(ctx);
+        String rawMode = sp.getString(KEY_NETWORK_MODE, "");
+        List<String> ips = new ArrayList<>();
+        // 历史 loopback 迁移按 0.5.3 规范固定为 selected + ["127.0.0.1"]，不沿用旧勾选列表。
+        if (rawMode == null || !LEGACY_MODE_LOOPBACK.equals(rawMode.trim().toLowerCase(Locale.ROOT))) {
+            ips.addAll(parseIps(sp.getString(KEY_SELECTED_IPS, "")));
+        }
+        if (ips.isEmpty()) {
+            ips.add(DEFAULT_SELECTED_IP);
+        }
+        return ips;
     }
 
     public static void setSelectedIps(Context ctx, List<String> ips) {
@@ -96,14 +119,18 @@ public final class McpServerConfig {
         prefs(ctx).edit().putString(KEY_SELECTED_IPS, toJsonIps(clean)).commit();
     }
 
-    /** 同时保存网络模式与勾选地址（ips 传 null 时保留原勾选地址）。 */
+    /** 同时保存网络模式与勾选地址（ips 传 null 时保留原勾选地址；selected 空选不落盘，回退默认 127.0.0.1）。 */
     public static void setNetwork(Context ctx, String mode, List<String> ips) {
         String m = normalizeMode(mode);
-        if (m == null) m = MODE_LOOPBACK;
+        if (m == null) m = MODE_SELECTED;
         SharedPreferences.Editor e = prefs(ctx).edit();
         e.putString(KEY_NETWORK_MODE, m);
         e.putBoolean(KEY_BIND_ALL, MODE_ALL.equals(m));
-        if (ips != null) e.putString(KEY_SELECTED_IPS, toJsonIps(ips));
+        if (ips != null) {
+            List<String> saved = new ArrayList<>(ips);
+            if (saved.isEmpty() && MODE_SELECTED.equals(m)) saved.add(DEFAULT_SELECTED_IP);
+            e.putString(KEY_SELECTED_IPS, toJsonIps(saved));
+        }
         e.commit();
     }
 
@@ -122,27 +149,33 @@ public final class McpServerConfig {
         return new ArrayList<>(out);
     }
 
-    /** 读取已保存的 selected 地址并过滤掉非法值（旧配置 / 网卡变化兜底，不抛异常）。 */
+    /** 读取已保存的 selected 地址并过滤掉非法值（旧配置 / 网卡变化兜底，不抛异常）；为空回退默认 127.0.0.1。 */
     public static List<String> validSelectedIps(Context ctx) {
         List<String> out = new ArrayList<>();
         for (String raw : selectedIps(ctx)) {
             try {
-                out.add(EgmNetworks.INSTANCE.validateIpLiteral(raw));
+                String ip = EgmNetworks.INSTANCE.validateIpLiteral(raw);
+                if (!out.contains(ip)) out.add(ip);
             } catch (Throwable ignored) {
             }
         }
+        if (out.isEmpty()) out.add(DEFAULT_SELECTED_IP);
         return out;
     }
 
-    /** 从面板 extras 解析网络模式（network_mode 优先；其次旧 bind_all；都没有则保持 current）。 */
+    /** 从面板 extras 解析网络模式（network_mode 优先，历史 loopback 迁移为 selected；其次旧 bind_all）。 */
     public static String parseModeExtra(android.os.Bundle extras, String current) {
         if (extras == null) return current;
         if (extras.containsKey("network_mode")) {
-            String m = normalizeMode(extras.getString("network_mode"));
+            String rawMode = extras.getString("network_mode");
+            if (rawMode != null && LEGACY_MODE_LOOPBACK.equals(rawMode.trim().toLowerCase(Locale.ROOT))) {
+                return MODE_SELECTED;
+            }
+            String m = normalizeMode(rawMode);
             if (m != null) return m;
         }
         if (extras.containsKey("bind_all")) {
-            return extras.getBoolean("bind_all", false) ? MODE_ALL : MODE_LOOPBACK;
+            return extras.getBoolean("bind_all", false) ? MODE_ALL : MODE_SELECTED;
         }
         return current;
     }
@@ -168,12 +201,12 @@ public final class McpServerConfig {
         return MODE_ALL.equals(networkMode(ctx));
     }
 
-    /** 兼容旧调用：true → all，false → loopback。 */
+    /** 兼容旧调用：true → all，false → selected（默认 127.0.0.1）。 */
     public static void setBindAll(Context ctx, boolean bindAll) {
-        setNetworkMode(ctx, bindAll ? MODE_ALL : MODE_LOOPBACK);
+        setNetworkMode(ctx, bindAll ? MODE_ALL : MODE_SELECTED);
     }
 
-    /** 读取或生成 API token（0.4.0：egm_+base64url(32B)；历史 16 位十六进制 token 仍兼容读取）。 */
+    /** 读取或生成 API token（0.5.3：egm_+base64url(32B)；历史 16 位十六进制 token 仍兼容读取）。 */
     public static synchronized String token(Context ctx) {
         SharedPreferences sp = prefs(ctx);
         String t = sp.getString(KEY_TOKEN, "");

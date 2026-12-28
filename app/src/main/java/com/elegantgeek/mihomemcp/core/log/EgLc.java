@@ -14,7 +14,7 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * EGLC（Elegant Geek Log Core）0.17.0 Android 侧门面。
+ * EGLC（Elegant Geek Log Core）0.17.0 Android 侧门面（对齐 eglc skill V0.18.2 非 Rust 宿主边界）。
  *
  * <p>日志写入与查询全部交给纯 Rust 的 EGLC SDK（libmihome_eglc.so）：
  * 单一结构化记录流（级别 / target / message / fields / 源位置 / 线程），

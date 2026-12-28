@@ -34,6 +34,9 @@ import com.elegantgeek.egm.EgmToken;
 import com.elegantgeek.mihomemcp.core.HostApi;
 import com.elegantgeek.mihomemcp.core.mcp.McpServerConfig;
 
+import io.github.elegantgeek.egk.Egk;
+import io.github.elegantgeek.egk.EgkPowerGuide;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -68,7 +71,7 @@ public final class McpSettingsPanel {
     private TextView etPort, tvEndpoint, tvToken, tvTestResult, tvLog;
     private TextView btnShow, btnCopyToken, btnRegenTitle, btnSavePort;
     private JSONObject cfg = new JSONObject();
-    private String cfgMode = McpServerConfig.MODE_LOOPBACK;
+    private String cfgMode = McpServerConfig.MODE_SELECTED;
     private List<String> cfgSelected = new ArrayList<>();
     private boolean tokenVisible = false;
     private boolean busy = false;
@@ -352,7 +355,7 @@ public final class McpSettingsPanel {
         LinearLayout c2 = card();
         swEnable = mkToggle();
         c2.addView(switchRow("启用 MCP 服务", "关闭后端口停止监听，重启米家/手机后按配置恢复", swEnable));
-        // 网络访问：回环 / 所选地址 / 全部网卡 三模式（EGM 0.4.0），点击进入二级页勾选
+        // 网络访问：仅所选地址 / 全部网卡 两模式（EGM 0.5.3），点击进入二级页勾选
         LinearLayout netRow = rowBase();
         netRow.addView(rowText("网络访问", "选择 MCP 监听的网卡范围", TXT, null),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -394,6 +397,36 @@ public final class McpSettingsPanel {
         btnSavePort.setOnClickListener(v -> savePort());
         c2.addView(portRow);
         content.addView(c2);
+
+        // ---- 后台保活（EGK 系统白名单前置引导，xposed 模式同样在面板给出目标 App 三步） ----
+        content.addView(section("后台保活"));
+        LinearLayout cSys = card();
+        LinearLayout sysHead = rowBase();
+        sysHead.addView(rowText("系统白名单（保活前置）",
+                        "所有系统都需先完成以下三步；未完成前后台被冻结不代表保活失效", TXT, null),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cSys.addView(sysHead);
+        try {
+            List<EgkPowerGuide.Step> steps = Egk.powerGuideSteps();
+            for (int i = 0; i < steps.size(); i++) {
+                final int idx = i;
+                final EgkPowerGuide.Step step = steps.get(i);
+                final String stepTitle = step.title == null ? ("步骤 " + (i + 1)) : step.title;
+                final String path = step.path == null ? "" : step.path;
+                LinearLayout row = rowBase();
+                row.addView(rowText(stepTitle, path, TXT, null),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(chevron());
+                row.setOnClickListener(v -> openPowerGuide(idx, stepTitle, path, step.description));
+                cSys.addView(row);
+            }
+        } catch (Throwable t) {
+            LinearLayout row = rowBase();
+            row.addView(rowText("系统白名单引导不可用", "请在系统设置中允许后台运行、允许自启动并锁定最近任务", TXT, null),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            cSys.addView(row);
+        }
+        content.addView(cSys);
 
         // ---- AI 接入 ----
         content.addView(section("AI 接入"));
@@ -526,7 +559,7 @@ public final class McpSettingsPanel {
         });
     }
 
-    // ---------------- 网络访问二级页（回环 / 所选地址 / 全部网卡） ----------------
+    // ---------------- 网络访问二级页（仅所选地址 / 全部网卡） ----------------
 
     private static List<EgmNetworkInterface> listInterfaces() {
         try {
@@ -538,18 +571,14 @@ public final class McpSettingsPanel {
 
     private static String modeSummary(String mode, int selectedCount) {
         if (McpServerConfig.MODE_ALL.equals(mode)) return "将监听全部网卡（有风险，仅限可信网络使用）";
-        if (McpServerConfig.MODE_SELECTED.equals(mode)) {
-            return selectedCount <= 0 ? "未勾选地址，保存后退化为仅本机回环" : "已勾选 " + selectedCount + " 个地址 + 本机回环";
-        }
-        return "仅监听 127.0.0.1，外部网络不可达";
+        return selectedCount <= 0
+                ? "未勾选地址：请至少勾选一个 IPv4 地址（如 127.0.0.1）"
+                : "已勾选 " + selectedCount + " 个地址，保存后只监听这些地址";
     }
 
     private static String modeToast(String mode, int selectedCount) {
         if (McpServerConfig.MODE_ALL.equals(mode)) return "已保存：全部网卡（仅可信网络使用）";
-        if (McpServerConfig.MODE_SELECTED.equals(mode)) {
-            return selectedCount <= 0 ? "已保存：未勾选地址，退化为仅本机回环" : "已保存：已选 " + selectedCount + " 个地址";
-        }
-        return "已保存：仅本机回环";
+        return "已保存：已选 " + selectedCount + " 个地址";
     }
 
     private void showNetworkDialog() {
@@ -619,8 +648,7 @@ public final class McpSettingsPanel {
         content.addView(section("监听范围"));
         LinearLayout c1 = card();
         String[][] modes = {
-                {McpServerConfig.MODE_LOOPBACK, "仅本机回环", "只监听 127.0.0.1，外部网络不可达"},
-                {McpServerConfig.MODE_SELECTED, "仅所选地址", "只监听勾选的 IPv4 地址与本机回环；未勾选时退化为仅本机回环"},
+                {McpServerConfig.MODE_SELECTED, "仅所选地址", "只监听勾选的 IPv4 地址（不自动叠加回环；需要本机访问请勾选 127.0.0.1）"},
                 {McpServerConfig.MODE_ALL, "全部网卡", "绑定 0.0.0.0；仅可信网络使用，强制 Bearer Token"},
         };
         for (String[] rowData : modes) {
@@ -660,7 +688,7 @@ public final class McpSettingsPanel {
             if (interfaces == null || interfaces.isEmpty()) {
                 LinearLayout empty = card();
                 LinearLayout row = rowBase();
-                row.addView(rowText("未发现可选地址", "仅支持 IPv4，已过滤回环 / 链路本地 / 组播 / 广播；未勾选时退化为仅本机回环", TXT, null),
+                row.addView(rowText("未发现可选地址", "仅支持 IPv4，已过滤链路本地 / 组播 / 广播；127.0.0.1 始终可选", TXT, null),
                         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 empty.addView(row);
                 content.addView(empty);
@@ -713,6 +741,10 @@ public final class McpSettingsPanel {
         saveRow.addView(chevron());
         saveRow.setOnClickListener(v -> {
             if (busy) return;
+            if (McpServerConfig.MODE_SELECTED.equals(draftMode[0]) && draftIps.isEmpty()) {
+                toast("仅所选地址至少需要勾选一个 IPv4 地址（如 127.0.0.1），或改用全部网卡");
+                return;
+            }
             Bundle ex = new Bundle();
             ex.putBoolean("enabled", cfg.optBoolean("enabled", false));
             ex.putInt("port", cfg.optInt("port", parsePortSafe()));
@@ -724,6 +756,18 @@ public final class McpSettingsPanel {
         });
         c3.addView(saveRow);
         content.addView(c3);
+    }
+
+    /** 打开 EGK 系统白名单引导；SDK 无法直接跳转时展示手动路径。 */
+    private void openPowerGuide(int step, String title, String path, String desc) {
+        boolean opened = false;
+        try {
+            opened = Egk.openPowerGuideStep(act, step);
+        } catch (Throwable ignored) {
+        }
+        if (!opened) {
+            toast(path == null || path.isEmpty() ? "请在系统设置中完成该项" : "请手动前往：" + path);
+        }
     }
 
     // ---------------- 数据交互 ----------------
@@ -764,7 +808,7 @@ public final class McpSettingsPanel {
         int port = cfg.optInt("port", McpServerConfig.DEFAULT_PORT);
         swEnable.setChecked(enabled);
         String m = McpServerConfig.normalizeMode(cfg.optString("network_mode", ""));
-        if (m == null) m = cfg.optBoolean("bind_all", false) ? McpServerConfig.MODE_ALL : McpServerConfig.MODE_LOOPBACK;
+        if (m == null) m = cfg.optBoolean("bind_all", false) ? McpServerConfig.MODE_ALL : McpServerConfig.MODE_SELECTED;
         cfgMode = m;
         cfgSelected = new ArrayList<>();
         JSONArray sel = cfg.optJSONArray("selected_ips");
@@ -816,17 +860,13 @@ public final class McpSettingsPanel {
 
     private static String modeLabel(String mode) {
         if (McpServerConfig.MODE_ALL.equals(mode)) return "全部网卡";
-        if (McpServerConfig.MODE_SELECTED.equals(mode)) return "所选地址";
-        return "仅本机回环";
+        return "所选地址";
     }
 
     private static String modeHint(String mode, int selectedCount, boolean degraded) {
         if (McpServerConfig.MODE_ALL.equals(mode)) return "全部网卡 · 谨慎使用";
-        if (McpServerConfig.MODE_SELECTED.equals(mode)) {
-            if (selectedCount <= 0 || degraded) return "未选地址 · 退化为回环";
-            return "已选 " + selectedCount + " 个地址";
-        }
-        return "仅本机回环";
+        if (selectedCount <= 0) return "请勾选地址";
+        return "已选 " + selectedCount + " 个地址";
     }
 
     /** 把当前网络模式与勾选地址写入 config_apply 的 extras。 */
@@ -856,19 +896,12 @@ public final class McpSettingsPanel {
 
     private String pickPrimaryUrl(int port, String mode) {
         if (McpServerConfig.MODE_ALL.equals(mode)) {
-            JSONArray ips = cfg.optJSONArray("ips");
-            if (ips != null) {
-                for (int i = 0; i < ips.length(); i++) {
-                    String ip = ips.optString(i, "");
-                    if (!ip.isEmpty()) return "http://" + ip + ":" + port + "/mcp";
-                }
-            }
-        } else if (McpServerConfig.MODE_SELECTED.equals(mode)) {
-            for (String ip : cfgSelected) {
-                if (ip != null && !ip.isEmpty()) return "http://" + ip + ":" + port + "/mcp";
-            }
+            return "http://0.0.0.0:" + port + "/mcp";
         }
-        return "http://127.0.0.1:" + port + "/mcp";
+        for (String ip : cfgSelected) {
+            if (ip != null && !ip.isEmpty()) return "http://" + ip + ":" + port + "/mcp";
+        }
+        return "http://" + McpServerConfig.DEFAULT_SELECTED_IP + ":" + port + "/mcp";
     }
 
     private void savePort() {
