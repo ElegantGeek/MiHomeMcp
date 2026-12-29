@@ -5,12 +5,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 列出米家本地场景/自动化。当前米家进程内场景入口尚未探测到，返回能力不支持错误。 */
+/** 列出米家本地场景/自动化。当前米家进程内场景入口尚未接入，返回能力不支持错误。 */
 public class ListScenesTool implements McpTool {
 
     @Override public String name() { return "list_scenes"; }
 
-    @Override public String description() { return "列出米家场景/自动化（本地入口待真机探测）。"; }
+    @Override public String description() { return "列出米家场景/自动化；当前宿主场景入口尚未接入，调用会返回能力不支持错误（设备控制请用 control_device）。"; }
 
     @Override public Map<String, Object> inputSchema() {
         Map<String, Object> schema = new LinkedHashMap<>();

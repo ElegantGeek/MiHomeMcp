@@ -6,6 +6,7 @@ import android.os.Looper;
 import com.elegantgeek.egm.EgmNetworkAddress;
 import com.elegantgeek.egm.EgmNetworkInterface;
 import com.elegantgeek.egm.EgmNetworks;
+import com.elegantgeek.egm.EgmStatus;
 import com.elegantgeek.mihomemcp.core.DeviceStore;
 import com.elegantgeek.mihomemcp.core.log.EgLc;
 
@@ -14,6 +15,7 @@ import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,9 +25,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * MCP Streamable HTTP 服务生命周期管理（模块进程内单例）。
  *
- * <p>协议层使用 EGM（Elegant Geek MCP Server SDK 0.5.3，AAR），业务工具通过
+ * <p>协议层使用 EGM（Elegant Geek MCP Server SDK 0.7.0，AAR），业务工具通过
  * {@code @EgmTool} 注册在 {@code EgmTools}，执行仍复用 Java 侧
  * {@link McpProviderBackend} 与米家中继链路；日志统一写入 EGLC。</p>
+ *
+ * <p>宿主状态查询走 EGM {@code EgmStatus}（含 raw JSON 里的 toolCount /
+ * concurrentRequests / maxConcurrent / uptimeMs / capabilities），不作为 MCP 工具暴露；
+ * 配置 JSON 同步输出 EGM 0.7.0 唯一网络字段 {@code network.addresses}。</p>
  */
 public final class McpServerManager {
 
@@ -55,16 +61,6 @@ public final class McpServerManager {
         return isRunning() ? sEngine : "";
     }
 
-    /** 配置模式解析后的实际生效模式：仅 selected / all（0.5.3 无独立回环模式、无退化模式）。 */
-    public static String resolveEffectiveMode(Context ctx) {
-        return McpServerConfig.networkMode(ctx);
-    }
-
-    /** 0.5.3 起 Selected 空选按 SDK 规则报错、不再退化；保留字段恒为 false 供旧客户端兼容。 */
-    public static boolean isNetworkDegraded(Context ctx) {
-        return false;
-    }
-
     /** 若开关打开且未运行则启动（幂等）。返回是否在运行。 */
     public static boolean ensureStarted(Context ctx) {
         if (ctx == null) return false;
@@ -86,11 +82,7 @@ public final class McpServerManager {
         synchronized (LOCK) {
             if (isRunning()) return true;
             int port = McpServerConfig.port(app);
-            String configuredMode = McpServerConfig.networkMode(app);
-            List<String> savedIps = McpServerConfig.validSelectedIps(app);
-            String mode = configuredMode;
-            List<String> selectedIps = McpServerConfig.MODE_SELECTED.equals(mode)
-                    ? savedIps : new ArrayList<>();
+            List<String> bindAddresses = McpServerConfig.validBindAddresses(app);
             String configuredToken = McpServerConfig.token(app);
             McpRegistry registry = McpRegistry.defaultRegistry();
             McpProviderBackend backend = new McpProviderBackend(app);
@@ -100,13 +92,12 @@ public final class McpServerManager {
 
             EgLc.init(app);
             EgLc.event("mcp.start", "start",
-                    "starting EGM MCP server mode=" + mode + " port=" + port,
-                    "{\"port\":" + port + ",\"configured_mode\":\"" + configuredMode
-                            + "\",\"network_mode\":\"" + mode
-                            + "\",\"selected_ips\":" + toJsonIps(selectedIps)
+                    "starting EGM MCP server port=" + port,
+                    "{\"port\":" + port
+                            + ",\"network\":{\"addresses\":" + toJsonIps(bindAddresses) + "}"
                             + ",\"engine\":\"egm\"}");
 
-            int actual = EgmHost.start(configuredToken, mode, selectedIps, port, McpJsonRpc.SERVER_VERSION,
+            int actual = EgmHost.start(configuredToken, bindAddresses, port, McpJsonRpc.SERVER_VERSION,
                     McpJsonRpc.INSTRUCTIONS, registry, backend, listener);
             if (actual > 0) {
                 // SDK 自动生成（或回读得到）的 token 写回配置，便于下次复制给客户端
@@ -119,20 +110,20 @@ public final class McpServerManager {
                 sEgmVersion = EgmHost.version();
                 sLastError = "";
                 sStartedAt = System.currentTimeMillis();
-                String boundMode = EgmHost.effectiveMode();
-                String line = now() + " [mcp-egm] 服务已启动 mode=" + boundMode + " port=" + actual
+                String line = now() + " [mcp-egm] 服务已启动 port=" + actual
                         + " engine=egm auth=bearer " + sEgmVersion + "\n";
                 try { new DeviceStore(app).appendLogs(line); } catch (Throwable ignored) {}
                 EgLc.event("mcp.start", "end", "EGM MCP server started",
-                        "{\"port\":" + actual + ",\"engine\":\"egm\",\"network_mode\":\"" + boundMode
-                                + "\",\"selected_ips\":" + toJsonIps(EgmHost.effectiveSelectedIps())
-                                + ",\"addrs\":" + toJsonArr(EgmHost.boundAddrs()) + "}");
+                        "{\"port\":" + actual + ",\"engine\":\"egm\",\"network\":{\"addresses\":"
+                                + toJsonIps(EgmHost.bindAddresses())
+                                + "},\"addrs\":" + toJsonArr(EgmHost.boundAddrs()) + "}");
                 return true;
             }
             sLastError = "EGM 启动失败: " + EgmHost.lastError();
             EgmHost.stop();
             sEngine = "";
             sPort = 0;
+            sStartedAt = 0L;
             try {
                 new DeviceStore(app).appendLogs(now() + " [mcp-egm] " + sLastError + "\n");
             } catch (Throwable ignored) {}
@@ -167,6 +158,7 @@ public final class McpServerManager {
             EgmHost.stop();
             sEngine = "";
             sPort = 0;
+            sStartedAt = 0L;
             if (was && ctx != null) {
                 try {
                     new DeviceStore(ctx.getApplicationContext()).appendLogs(now() + " [mcp-egm] 服务已停止\n");
@@ -177,7 +169,7 @@ public final class McpServerManager {
         }
     }
 
-    /** 端口变更后重启（网络模式与勾选地址从已保存配置读取）。 */
+    /** 端口变更后重启（绑定地址列表从已保存配置读取）。 */
     public static void updateConfigAndRestart(Context ctx, int port) {
         Context app = ctx.getApplicationContext();
         McpServerConfig.setPort(app, port);
@@ -186,29 +178,65 @@ public final class McpServerManager {
         if (wasRunning || McpServerConfig.isEnabled(app)) start(app);
     }
 
+    /** 组装 EGM EgmStatus 全量快照对象（含 raw JSON 中未建模字段）。 */
+    private static JSONObject buildEgmStatus(boolean running, int port, List<String> activeAddrs) {
+        JSONObject egm = new JSONObject();
+        try {
+            EgmStatus st = running ? EgmHost.statusSnapshot() : null;
+            JSONObject raw = null;
+            if (st != null && st.getRaw() != null && !st.getRaw().trim().isEmpty()) {
+                try { raw = new JSONObject(st.getRaw()); } catch (Throwable ignored) {}
+            }
+            List<String> addrs = st != null && st.getAddrs() != null ? st.getAddrs() : Collections.emptyList();
+            List<String> tools = st != null && st.getTools() != null ? st.getTools() : Collections.emptyList();
+            int actualPort = st != null && st.getPort() != null ? st.getPort() : port;
+            String addr = st != null && st.getAddr() != null ? st.getAddr() : "";
+            String path = st != null && st.getPath() != null && !st.getPath().isEmpty()
+                    ? st.getPath() : EgmHost.SERVER_PATH;
+            egm.put("running", st != null && st.getRunning());
+            egm.put("status", raw != null ? raw.optString("status", st != null && st.getRunning() ? "running" : "stopped")
+                    : (st != null && st.getRunning() ? "running" : "stopped"));
+            egm.put("name", raw != null ? raw.optString("name", EgmHost.SERVER_NAME) : EgmHost.SERVER_NAME);
+            egm.put("version", raw != null ? raw.optString("version", McpJsonRpc.SERVER_VERSION) : McpJsonRpc.SERVER_VERSION);
+            egm.put("transport", raw != null ? raw.optString("transport", "streamable-http") : "streamable-http");
+            egm.put("addr", addr);
+            egm.put("port", actualPort);
+            egm.put("addrs", new JSONArray(addrs));
+            egm.put("path", path);
+            egm.put("tools", new JSONArray(tools));
+            egm.put("toolCount", raw != null ? raw.optInt("toolCount", tools.size()) : tools.size());
+            egm.put("concurrentRequests", raw != null ? raw.optInt("concurrentRequests", 0) : 0);
+            egm.put("maxConcurrent", raw != null ? raw.optInt("maxConcurrent", EgmHost.MAX_CONCURRENT)
+                    : EgmHost.MAX_CONCURRENT);
+            egm.put("uptimeMs", raw != null ? raw.optLong("uptimeMs", 0L) : 0L);
+            JSONObject caps = raw != null ? raw.optJSONObject("capabilities") : null;
+            egm.put("capabilities", caps != null ? caps : new JSONObject());
+            egm.put("raw", st != null && st.getRaw() != null ? st.getRaw() : "");
+            if (st == null && activeAddrs != null) {
+                // 未运行时也提供实际绑定地址预测，便于面板/接口读取。
+                egm.put("addrs", new JSONArray(activeAddrs));
+            }
+        } catch (Throwable ignored) {
+        }
+        return egm;
+    }
+
     public static JSONObject status(Context ctx) {
         JSONObject o = new JSONObject();
         try {
             Context app = ctx.getApplicationContext();
             boolean running = isRunning();
-            String configured = McpServerConfig.networkMode(app);
-            List<String> savedIps = McpServerConfig.validSelectedIps(app);
-            String effective = configured;
-            String mode = running ? EgmHost.effectiveMode() : effective;
-            List<String> activeIps = McpServerConfig.MODE_SELECTED.equals(mode)
-                    ? (running ? EgmHost.effectiveSelectedIps() : savedIps) : new ArrayList<>();
+            List<String> savedAddrs = McpServerConfig.validBindAddresses(app);
+            List<String> activeAddrs = running ? EgmHost.bindAddresses() : savedAddrs;
             int p = running ? runningPort() : McpServerConfig.port(app);
+            JSONObject egm = buildEgmStatus(running, p, activeAddrs);
             o.put("running", running);
             o.put("port", p);
-            o.put("bind_all", McpServerConfig.MODE_ALL.equals(mode));
-            o.put("network_mode", configured);
-            o.put("effective_network_mode", mode);
-            o.put("network_degraded", false);
-            o.put("selected_ips", new JSONArray(savedIps));
+            o.put("bind_addresses", new JSONArray(activeAddrs));
+            o.put("network", McpServerConfig.networkJson(activeAddrs));
             o.put("engine", running ? ENGINE_EGM : "");
             o.put("egm_version", EgmHost.version());
-            o.put("rust_available", false);
-            o.put("rust_version", "");
+            o.put("server_version", McpJsonRpc.SERVER_VERSION);
             o.put("enabled", McpServerConfig.isEnabled(app));
             o.put("started_at", sStartedAt);
             o.put("calls", sCalls.get());
@@ -216,14 +244,21 @@ public final class McpServerManager {
             o.put("last_call", sLastCall);
             o.put("last_error", sLastError);
             o.put("log_backend", "eglc");
+            o.put("addr", egm.optString("addr", ""));
+            o.put("path", egm.optString("path", EgmHost.SERVER_PATH));
+            o.put("tools", egm.optJSONArray("tools"));
+            o.put("tool_count", egm.optInt("toolCount", 0));
+            o.put("concurrent_requests", egm.optInt("concurrentRequests", 0));
+            o.put("max_concurrent", egm.optInt("maxConcurrent", EgmHost.MAX_CONCURRENT));
+            o.put("uptime_ms", egm.optLong("uptimeMs", 0L));
+            o.put("capabilities", egm.optJSONObject("capabilities"));
+            o.put("egm_status", egm);
             if (running) o.put("bound_addrs", new JSONArray(EgmHost.boundAddrs()));
             JSONArray urls = new JSONArray();
             if (running) {
                 for (String u : urlsFromAddrs(EgmHost.boundAddrs())) urls.put(u);
-            } else if (McpServerConfig.MODE_ALL.equals(mode)) {
-                urls.put("http://0.0.0.0:" + p + "/mcp");
             } else {
-                for (String u : selectedEndpointUrls(activeIps, p)) urls.put(u);
+                for (String u : endpointUrls(savedAddrs, p)) urls.put(u);
             }
             o.put("urls", urls);
         } catch (Throwable ignored) {
@@ -248,7 +283,6 @@ public final class McpServerManager {
                         ao.put("address", a.getAddress());
                         ao.put("interface_name", a.getInterfaceName());
                         ao.put("display_name", a.getDisplayName());
-                        ao.put("is_loopback", a.isLoopback());
                         arr.put(ao);
                     }
                 }
@@ -260,23 +294,23 @@ public final class McpServerManager {
         return list;
     }
 
-    /** 本机非回环地址字面量（委托 SDK EgmNetworks 枚举；签名保留供 HostApi/Provider 使用）。 */
+    /** 本机可选 IPv4 字面量（统一取 SDK EgmNetworks.list()，127.0.0.1 与其它地址同构、普通列出）。 */
     public static List<String> localIpv4() {
         List<String> out = new ArrayList<>();
-        for (EgmNetworkAddress a : lanAddresses()) {
+        for (EgmNetworkAddress a : allAddresses()) {
             out.add(a.getAddress());
         }
         return out;
     }
 
-    /** 本机可选网卡地址（IPv4，EgmNetworks.list() 已过滤回环/链接本地/组播等）。 */
-    private static List<EgmNetworkAddress> lanAddresses() {
+    /** 本机可选网卡地址（IPv4，EgmNetworks.list() 已过滤未指定/链路本地/组播/广播；不特殊标记 127.0.0.1）。 */
+    private static List<EgmNetworkAddress> allAddresses() {
         List<EgmNetworkAddress> out = new ArrayList<>();
         try {
             for (EgmNetworkInterface ni : EgmNetworks.INSTANCE.list()) {
                 if (ni == null) continue;
                 for (EgmNetworkAddress a : ni.getAddresses()) {
-                    if (a != null && !a.isLoopback()) out.add(a);
+                    if (a != null) out.add(a);
                 }
             }
         } catch (Throwable ignored) {
@@ -284,63 +318,55 @@ public final class McpServerManager {
         return out;
     }
 
-    /** 把 SDK 回读的绑定地址（host:port）转为端点 URL；不额外拼回环、不过滤 0.0.0.0。 */
+    /** 把 SDK 回读的绑定地址（host:port）转为端点 URL；不额外拼回环。 */
     private static List<String> urlsFromAddrs(List<String> addrs) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         if (addrs != null) {
             for (String addr : addrs) {
                 if (addr == null || addr.trim().isEmpty()) continue;
-                out.add("http://" + addr.trim() + "/mcp");
+                out.add("http://" + addr.trim() + EgmHost.SERVER_PATH);
             }
         }
         return new ArrayList<>(out);
     }
 
-    private static List<String> selectedEndpointUrls(List<String> ips, int port) {
+    private static List<String> endpointUrls(List<String> ips, int port) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         if (ips != null) {
             for (String ip : ips) {
-                if (ip == null || ip.isEmpty()) continue;
-                out.add("http://" + ip + ":" + port + "/mcp");
+                if (ip == null || ip.isEmpty() || "0.0.0.0".equals(ip)) continue;
+                out.add("http://" + ip + ":" + port + EgmHost.SERVER_PATH);
             }
         }
         return new ArrayList<>(out);
     }
 
-    /** 服务可访问端点：运行中取 SDK 实际绑定地址；未运行按所选地址预测（all 为 0.0.0.0）。 */
+    /** 服务可访问端点：运行中取 SDK 实际绑定地址；未运行按勾选的具体 IPv4 预测。 */
     public static List<String> serverUrls(Context ctx) {
         Context app = ctx.getApplicationContext();
         if (isRunning()) return urlsFromAddrs(EgmHost.boundAddrs());
         int p = McpServerConfig.port(app);
-        String mode = McpServerConfig.networkMode(app);
-        if (McpServerConfig.MODE_ALL.equals(mode)) {
-            List<String> one = new ArrayList<>();
-            one.add("http://0.0.0.0:" + p + "/mcp");
-            return one;
-        }
-        return selectedEndpointUrls(McpServerConfig.validSelectedIps(app), p);
+        return endpointUrls(McpServerConfig.validBindAddresses(app), p);
     }
 
     /**
-     * SDK 0.5.3 内置 EgmClientPrompt（极简四段：固定头 + 端点 + 单独端口行 + Authorization）。
-     * 运行中取 server 实例；未运行走 SDK 纯函数重载，端点按配置模式给出（selected 只列勾选地址，
-     * 不自动叠加回环；all 为 0.0.0.0）。
+     * SDK 0.7.0 内置 EgmClientPrompt（极简四段：固定头 + 端点 + 单独端口行 + Authorization）。
+     * 运行中取 server 实例；未运行走 SDK 纯函数重载（无模式参数），端点只列勾选的具体 IPv4，
+     * 不自动追加任何地址（含 127.0.0.1），不出现 0.0.0.0。
      */
     public static String buildAiConfig(Context ctx) {
         Context app = ctx.getApplicationContext();
         String running = EgmHost.clientPrompt();
         if (running != null) return running;
         try {
-            String mode = McpServerConfig.networkMode(app);
             int port = isRunning() ? runningPort() : McpServerConfig.port(app);
             String token = McpServerConfig.token(app);
             List<String> addrs = new ArrayList<>();
-            if (McpServerConfig.MODE_ALL.equals(mode)) {
-                addrs.add("0.0.0.0:" + port);
-            } else {
-                for (String ip : McpServerConfig.validSelectedIps(app)) addrs.add(ip + ":" + port);
+            for (String ip : McpServerConfig.validBindAddresses(app)) {
+                if (ip == null || ip.isEmpty() || "0.0.0.0".equals(ip)) continue;
+                addrs.add(ip + ":" + port);
             }
-            return com.elegantgeek.egm.EgmClientPrompt.build(mode, addrs, port, "/mcp", token);
+            return com.elegantgeek.egm.EgmClientPrompt.build(addrs, port, EgmHost.SERVER_PATH, token);
         } catch (Throwable t) {
             return "";
         }

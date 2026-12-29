@@ -22,6 +22,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.graphics.Insets;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -34,15 +35,15 @@ import com.elegantgeek.egm.EgmToken;
 import com.elegantgeek.mihomemcp.core.HostApi;
 import com.elegantgeek.mihomemcp.core.mcp.McpServerConfig;
 
-import io.github.elegantgeek.egk.Egk;
-import io.github.elegantgeek.egk.EgkPowerGuide;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 米家 App 进程内的「米家 MCP」设置页（全屏 Dialog，进程内运行，无独立 Activity）。
@@ -71,8 +72,7 @@ public final class McpSettingsPanel {
     private TextView etPort, tvEndpoint, tvToken, tvTestResult, tvLog;
     private TextView btnShow, btnCopyToken, btnRegenTitle, btnSavePort;
     private JSONObject cfg = new JSONObject();
-    private String cfgMode = McpServerConfig.MODE_SELECTED;
-    private List<String> cfgSelected = new ArrayList<>();
+    private List<String> cfgBind = new ArrayList<>();
     private boolean tokenVisible = false;
     private boolean busy = false;
 
@@ -355,9 +355,9 @@ public final class McpSettingsPanel {
         LinearLayout c2 = card();
         swEnable = mkToggle();
         c2.addView(switchRow("启用 MCP 服务", "关闭后端口停止监听，重启米家/手机后按配置恢复", swEnable));
-        // 网络访问：仅所选地址 / 全部网卡 两模式（EGM 0.5.3），点击进入二级页勾选
+        // 网络访问：多选具体 IPv4 绑定地址（EGM 0.7.0），点击进入二级页勾选
         LinearLayout netRow = rowBase();
-        netRow.addView(rowText("网络访问", "选择 MCP 监听的网卡范围", TXT, null),
+        netRow.addView(rowText("网络访问", "选择 MCP 监听的 IPv4 地址", TXT, null),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tvNetHint = tv(14f, SUB, false);
         tvNetHint.setSingleLine(true);
@@ -379,7 +379,7 @@ public final class McpSettingsPanel {
         });
 
         LinearLayout portRow = rowBase();
-        portRow.addView(rowText("监听端口", "默认 8766，修改后自动重启服务", TXT, null),
+        portRow.addView(rowText("监听端口", "默认 18988，修改后自动重启服务", TXT, null),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         etPort = tv(16f, TXT, false);
         etPort.setGravity(Gravity.CENTER);
@@ -397,36 +397,6 @@ public final class McpSettingsPanel {
         btnSavePort.setOnClickListener(v -> savePort());
         c2.addView(portRow);
         content.addView(c2);
-
-        // ---- 后台保活（EGK 系统白名单前置引导，xposed 模式同样在面板给出目标 App 三步） ----
-        content.addView(section("后台保活"));
-        LinearLayout cSys = card();
-        LinearLayout sysHead = rowBase();
-        sysHead.addView(rowText("系统白名单（保活前置）",
-                        "所有系统都需先完成以下三步；未完成前后台被冻结不代表保活失效", TXT, null),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        cSys.addView(sysHead);
-        try {
-            List<EgkPowerGuide.Step> steps = Egk.powerGuideSteps();
-            for (int i = 0; i < steps.size(); i++) {
-                final int idx = i;
-                final EgkPowerGuide.Step step = steps.get(i);
-                final String stepTitle = step.title == null ? ("步骤 " + (i + 1)) : step.title;
-                final String path = step.path == null ? "" : step.path;
-                LinearLayout row = rowBase();
-                row.addView(rowText(stepTitle, path, TXT, null),
-                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                row.addView(chevron());
-                row.setOnClickListener(v -> openPowerGuide(idx, stepTitle, path, step.description));
-                cSys.addView(row);
-            }
-        } catch (Throwable t) {
-            LinearLayout row = rowBase();
-            row.addView(rowText("系统白名单引导不可用", "请在系统设置中允许后台运行、允许自启动并锁定最近任务", TXT, null),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            cSys.addView(row);
-        }
-        content.addView(cSys);
 
         // ---- AI 接入 ----
         content.addView(section("AI 接入"));
@@ -521,6 +491,10 @@ public final class McpSettingsPanel {
         llp.topMargin = dp(6);
         logWrap.addView(tvLog, llp);
         c5.addView(logWrap);
+        c5.addView(clickRow("日志查询与导出", "按级别 / target / 关键字 / 时间过滤，游标分页、统计、JSONL 导出与清理",
+                TXT, "", v -> showLogDialog()));
+        c5.addView(clickRow("导出全部日志（JSONL）", "导出 EGLC 全部记录到 app 私有 exports 目录",
+                TXT, "", v -> exportAllLogsQuick()));
         content.addView(c5);
 
         dialog.setContentView(root);
@@ -559,7 +533,7 @@ public final class McpSettingsPanel {
         });
     }
 
-    // ---------------- 网络访问二级页（仅所选地址 / 全部网卡） ----------------
+    // ---------------- 网络访问二级页（多选具体 IPv4 绑定地址） ----------------
 
     private static List<EgmNetworkInterface> listInterfaces() {
         try {
@@ -569,23 +543,20 @@ public final class McpSettingsPanel {
         }
     }
 
-    private static String modeSummary(String mode, int selectedCount) {
-        if (McpServerConfig.MODE_ALL.equals(mode)) return "将监听全部网卡（有风险，仅限可信网络使用）";
+    private static String bindSummary(int selectedCount) {
         return selectedCount <= 0
-                ? "未勾选地址：请至少勾选一个 IPv4 地址（如 127.0.0.1）"
+                ? "未勾选地址：请至少勾选一个具体 IPv4 地址（如 127.0.0.1）"
                 : "已勾选 " + selectedCount + " 个地址，保存后只监听这些地址";
     }
 
-    private static String modeToast(String mode, int selectedCount) {
-        if (McpServerConfig.MODE_ALL.equals(mode)) return "已保存：全部网卡（仅可信网络使用）";
+    private static String bindToast(int selectedCount) {
         return "已保存：已选 " + selectedCount + " 个地址";
     }
 
     private void showNetworkDialog() {
         if (busy || !dialog.isShowing()) return;
         final android.app.Dialog d = new android.app.Dialog(act, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
-        final String[] draftMode = { cfgMode };
-        final LinkedHashSet<String> draftIps = new LinkedHashSet<>(cfgSelected);
+        final LinkedHashSet<String> draftIps = new LinkedHashSet<>(cfgBind);
         List<EgmNetworkInterface> interfaces = listInterfaces();
         // 勾选列表以当前可用网卡为准：已失效的地址不保留，避免绑定失败
         LinkedHashSet<String> available = new LinkedHashSet<>();
@@ -627,102 +598,65 @@ public final class McpSettingsPanel {
         final Runnable[] updateSummary = new Runnable[1];
         updateSummary[0] = () -> {
             TextView sub = saveSubRef[0];
-            if (sub != null) sub.setText(modeSummary(draftMode[0], draftIps.size()));
+            if (sub != null) sub.setText(bindSummary(draftIps.size()));
         };
-        final Runnable[] rebuild = new Runnable[1];
-        rebuild[0] = () -> {
-            content.removeAllViews();
-            buildNetworkContent(content, d, draftMode, draftIps, interfaces, saveSubRef, updateSummary, rebuild);
-            updateSummary[0].run();
-        };
-        rebuild[0].run();
+        buildNetworkContent(content, d, draftIps, interfaces, saveSubRef, updateSummary);
+        updateSummary[0].run();
 
         d.setContentView(root);
         applyFullScreenWindow(d, root);
         d.show();
     }
 
-    private void buildNetworkContent(LinearLayout content, android.app.Dialog d, String[] draftMode,
+    private void buildNetworkContent(LinearLayout content, android.app.Dialog d,
             LinkedHashSet<String> draftIps, List<EgmNetworkInterface> interfaces, TextView[] saveSubRef,
-            Runnable[] updateSummary, Runnable[] rebuild) {
-        content.addView(section("监听范围"));
+            Runnable[] updateSummary) {
+        content.addView(section("监听地址"));
         LinearLayout c1 = card();
-        String[][] modes = {
-                {McpServerConfig.MODE_SELECTED, "仅所选地址", "只监听勾选的 IPv4 地址（不自动叠加回环；需要本机访问请勾选 127.0.0.1）"},
-                {McpServerConfig.MODE_ALL, "全部网卡", "绑定 0.0.0.0；仅可信网络使用，强制 Bearer Token"},
-        };
-        for (String[] rowData : modes) {
-            final String mode = rowData[0];
-            LinearLayout row = rowBase();
-            row.addView(rowText(rowData[1], rowData[2], TXT, null),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            if (mode.equals(draftMode[0])) {
-                TextView check = tv(17f, ACCENT, true);
-                check.setText("✓");
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                clp.leftMargin = dp(12);
-                row.addView(check, clp);
-            }
-            row.setOnClickListener(v -> {
-                if (mode.equals(draftMode[0])) return;
-                draftMode[0] = mode;
-                rebuild[0].run();
-            });
-            c1.addView(row);
-        }
+        LinearLayout infoRow = rowBase();
+        infoRow.addView(rowText("只监听勾选的 IPv4 地址", "只监听勾选的地址，不自动追加 127.0.0.1；需要本机访问请勾选 127.0.0.1；至少勾选一个地址", TXT, null),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        c1.addView(infoRow);
         content.addView(c1);
 
-        if (McpServerConfig.MODE_ALL.equals(draftMode[0])) {
-            LinearLayout risk = card();
+        content.addView(section("可选网卡地址"));
+        if (interfaces == null || interfaces.isEmpty()) {
+            LinearLayout empty = card();
             LinearLayout row = rowBase();
-            TextView warn = tv(13f, RED, false);
-            warn.setText("风险提示：将监听全部网卡，同一网络内的设备均可尝试连接；仅限可信网络使用，仍强制 Bearer Token。");
-            warn.setLineSpacing(dp(2), 1f);
-            row.addView(warn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            risk.addView(row);
-            content.addView(risk);
-        }
-
-        if (McpServerConfig.MODE_SELECTED.equals(draftMode[0])) {
-            content.addView(section("可选网卡地址"));
-            if (interfaces == null || interfaces.isEmpty()) {
-                LinearLayout empty = card();
-                LinearLayout row = rowBase();
-                row.addView(rowText("未发现可选地址", "仅支持 IPv4，已过滤链路本地 / 组播 / 广播；127.0.0.1 始终可选", TXT, null),
+            row.addView(rowText("未发现可选地址", "仅支持 IPv4，已过滤链路本地 / 组播 / 广播；列表包含 127.0.0.1 普通选项", TXT, null),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            empty.addView(row);
+            content.addView(empty);
+        } else {
+            for (EgmNetworkInterface ni : interfaces) {
+                if (ni == null || ni.getAddresses() == null || ni.getAddresses().isEmpty()) continue;
+                LinearLayout c2 = card();
+                LinearLayout head = rowBase();
+                String disp = ni.getDisplayName() == null || ni.getDisplayName().isEmpty() ? ni.getName() : ni.getDisplayName();
+                String sub = ni.getName() == null || ni.getName().equals(disp) ? "" : ni.getName();
+                head.addView(rowText(disp, sub, TXT, null),
                         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                empty.addView(row);
-                content.addView(empty);
-            } else {
-                for (EgmNetworkInterface ni : interfaces) {
-                    if (ni == null || ni.getAddresses() == null || ni.getAddresses().isEmpty()) continue;
-                    LinearLayout c2 = card();
-                    LinearLayout head = rowBase();
-                    String disp = ni.getDisplayName() == null || ni.getDisplayName().isEmpty() ? ni.getName() : ni.getDisplayName();
-                    String sub = ni.getName() == null || ni.getName().equals(disp) ? "" : ni.getName();
-                    head.addView(rowText(disp, sub, TXT, null),
+                c2.addView(head);
+                for (EgmNetworkAddress a : ni.getAddresses()) {
+                    if (a == null) continue;
+                    final String ip = a.getAddress();
+                    if (ip == null || ip.isEmpty()) continue;
+                    LinearLayout row = rowBase();
+                    row.addView(rowText(ip, "", TXT, null),
                             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    c2.addView(head);
-                    for (EgmNetworkAddress a : ni.getAddresses()) {
-                        if (a == null) continue;
-                        final String ip = a.getAddress();
-                        if (ip == null || ip.isEmpty()) continue;
-                        LinearLayout row = rowBase();
-                        row.addView(rowText(ip, "", TXT, null),
-                                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                        ToggleView sw = mkToggle();
-                        sw.setChecked(draftIps.contains(ip));
-                        sw.setOnChanged(checked -> {
-                            if (checked) draftIps.add(ip); else draftIps.remove(ip);
-                            if (updateSummary[0] != null) updateSummary[0].run();
-                        });
-                        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        slp.leftMargin = dp(12);
-                        row.addView(sw, slp);
-                        row.setOnClickListener(v -> sw.performClick());
-                        c2.addView(row);
-                    }
-                    content.addView(c2);
+                    ToggleView sw = mkToggle();
+                    sw.setChecked(draftIps.contains(ip));
+                    sw.setOnChanged(checked -> {
+                        if (checked) draftIps.add(ip); else draftIps.remove(ip);
+                        if (updateSummary[0] != null) updateSummary[0].run();
+                    });
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    slp.leftMargin = dp(12);
+                    row.addView(sw, slp);
+                    row.setOnClickListener(v -> sw.performClick());
+                    c2.addView(row);
                 }
+                content.addView(c2);
             }
         }
 
@@ -741,16 +675,15 @@ public final class McpSettingsPanel {
         saveRow.addView(chevron());
         saveRow.setOnClickListener(v -> {
             if (busy) return;
-            if (McpServerConfig.MODE_SELECTED.equals(draftMode[0]) && draftIps.isEmpty()) {
-                toast("仅所选地址至少需要勾选一个 IPv4 地址（如 127.0.0.1），或改用全部网卡");
+            if (draftIps.isEmpty()) {
+                toast("请至少勾选一个具体 IPv4 地址（如 127.0.0.1）");
                 return;
             }
             Bundle ex = new Bundle();
             ex.putBoolean("enabled", cfg.optBoolean("enabled", false));
             ex.putInt("port", cfg.optInt("port", parsePortSafe()));
-            ex.putString("network_mode", draftMode[0]);
-            ex.putStringArrayList("selected_ips", new ArrayList<>(draftIps));
-            String msg = modeToast(draftMode[0], draftIps.size());
+            ex.putStringArrayList("bind_addresses", new ArrayList<>(draftIps));
+            String msg = bindToast(draftIps.size());
             d.dismiss();
             applyAsync(ex, msg);
         });
@@ -758,15 +691,420 @@ public final class McpSettingsPanel {
         content.addView(c3);
     }
 
-    /** 打开 EGK 系统白名单引导；SDK 无法直接跳转时展示手动路径。 */
-    private void openPowerGuide(int step, String title, String path, String desc) {
-        boolean opened = false;
-        try {
-            opened = Egk.openPowerGuideStep(act, step);
-        } catch (Throwable ignored) {
+    // ---------------- 日志查询与导出二级页（EGLC 完整能力） ----------------
+
+    private static final String[] LOG_LEVEL_LABELS = {"不限", "Trace", "Debug", "Info", "Warn", "Error", "Fatal"};
+    private static final int[] LOG_LEVEL_VALUES = {-1, 0, 1, 2, 3, 4, 5};
+    private static final int[] LOG_PAGE_SIZES = {50, 100, 200};
+
+    private void exportAllLogsQuick() {
+        if (busy) return;
+        busy = true;
+        new Thread(() -> {
+            Bundle ex = new Bundle();
+            ex.putInt("limit", 200);
+            ex.putString("order", "oldest");
+            JSONObject r = callProvider("logs_export", ex);
+            ui.post(() -> {
+                busy = false;
+                String path = r.optString("path", "");
+                if (r.optBoolean("ok", false) && !path.isEmpty()) {
+                    copyToClipboard("日志导出路径", path, false);
+                    toast("已导出并复制路径：" + path);
+                } else {
+                    toast("导出失败：" + r.optString("error", "未知错误"));
+                }
+            });
+        }, "EgMcpUiExport").start();
+    }
+
+    private void showLogDialog() {
+        if (!dialog.isShowing()) return;
+        final android.app.Dialog d = new android.app.Dialog(act, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        LogView lv = new LogView(d);
+        lv.show();
+    }
+
+    /** 日志查询/导出二级页；保持与网络访问二级页相同的米家原生样式。 */
+    private final class LogView {
+        final android.app.Dialog d;
+        TextView tvStats, tvResult, tvExportPath, tvMore, tvMinLevel, tvMaxLevel, tvOrder, tvPageSize, tvClear;
+        EditText etKeyword, etTarget, etFrom, etTo;
+        int minLevel = -1, maxLevel = -1;
+        int pageSize = 50;
+        boolean newestFirst = true;
+        boolean hasMore = false;
+        String nextCursor = "";
+        String resultText = "";
+        int clearConfirm = 0;
+
+        LogView(android.app.Dialog d) {
+            this.d = d;
         }
-        if (!opened) {
-            toast(path == null || path.isEmpty() ? "请在系统设置中完成该项" : "请手动前往：" + path);
+
+        void show() {
+            LinearLayout root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackgroundColor(PAGE_BG);
+
+            TextView back = tv(26f, TXT, false);
+            back.setText("←");
+            back.setGravity(Gravity.CENTER_VERTICAL);
+            back.setPadding(dp(18), dp(10), dp(18), dp(2));
+            back.setOnClickListener(v -> d.dismiss());
+            root.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
+            TextView title = tv(28f, TXT, false);
+            title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            title.setText("日志查询与导出");
+            title.setPadding(dp(20), dp(2), dp(20), dp(2));
+            root.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            ScrollView sv = new ScrollView(act);
+            sv.setFillViewport(true);
+            sv.setClipToPadding(false);
+            sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            LinearLayout content = new LinearLayout(act);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setPadding(dp(16), 0, dp(16), dp(28));
+            sv.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            // 统计
+            content.addView(section("统计"));
+            LinearLayout cStats = card();
+            LinearLayout statWrap = new LinearLayout(act);
+            statWrap.setOrientation(LinearLayout.VERTICAL);
+            statWrap.setPadding(dp(20), dp(14), dp(20), dp(14));
+            tvStats = tv(13f, SUB, false);
+            tvStats.setText("正在读取 EGLC 统计…");
+            tvStats.setLineSpacing(dp(2), 1f);
+            tvStats.setTextIsSelectable(true);
+            statWrap.addView(tvStats);
+            cStats.addView(statWrap);
+            content.addView(cStats);
+
+            // 过滤条件
+            content.addView(section("过滤条件"));
+            LinearLayout cFilter = card();
+            etKeyword = inputBox("留空不限", "");
+            cFilter.addView(inputRow("关键字", etKeyword));
+            etTarget = inputBox("留空不限，区分大小写", "");
+            cFilter.addView(inputRow("Target 前缀", etTarget));
+            tvMinLevel = cycleValue(labelForLevel(minLevel));
+            cFilter.addView(cycleRow("最低级别", "包含该级别与更高级别；点击切换", tvMinLevel, v -> {
+                minLevel = nextLevel(minLevel);
+                tvMinLevel.setText(labelForLevel(minLevel));
+            }));
+            tvMaxLevel = cycleValue(LOG_LEVEL_LABELS[0]);
+            cFilter.addView(cycleRow("最高级别", "包含该级别与更低级别；点击切换", tvMaxLevel, v -> {
+                maxLevel = nextLevel(maxLevel);
+                tvMaxLevel.setText(labelForLevel(maxLevel));
+            }));
+            etFrom = inputBox("留空不限；YYYY-MM-DD HH:mm:ss 或毫秒", "");
+            cFilter.addView(inputRow("起始时间", etFrom));
+            etTo = inputBox("留空不限；YYYY-MM-DD HH:mm:ss 或毫秒", "");
+            cFilter.addView(inputRow("结束时间", etTo));
+            tvOrder = cycleValue("最新在前");
+            cFilter.addView(cycleRow("排序", "点击切换最新在前 / 最早在前", tvOrder, v -> {
+                newestFirst = !newestFirst;
+                tvOrder.setText(newestFirst ? "最新在前" : "最早在前");
+            }));
+            tvPageSize = cycleValue("50 条/页");
+            cFilter.addView(cycleRow("每页条数", "点击切换 50 / 100 / 200", tvPageSize, v -> {
+                int idx = 0;
+                for (int i = 0; i < LOG_PAGE_SIZES.length; i++) if (LOG_PAGE_SIZES[i] == pageSize) idx = i;
+                pageSize = LOG_PAGE_SIZES[(idx + 1) % LOG_PAGE_SIZES.length];
+                tvPageSize.setText(pageSize + " 条/页");
+            }));
+            cFilter.addView(clickRow("查询", "应用过滤条件并从第一页开始", ACCENT, "", v -> query(true)));
+            content.addView(cFilter);
+
+            // 结果
+            content.addView(section("查询结果"));
+            LinearLayout cResult = card();
+            LinearLayout resWrap = new LinearLayout(act);
+            resWrap.setOrientation(LinearLayout.VERTICAL);
+            resWrap.setPadding(dp(20), dp(14), dp(20), dp(14));
+            tvResult = tv(12f, TXT, false);
+            tvResult.setTypeface(Typeface.create("monospace", Typeface.NORMAL));
+            tvResult.setText("点击「查询」加载日志");
+            tvResult.setLineSpacing(dp(2), 1f);
+            tvResult.setTextIsSelectable(true);
+            resWrap.addView(tvResult);
+            cResult.addView(resWrap);
+            tvMore = actionText("没有更多了", SUB);
+            tvMore.setPadding(dp(20), dp(12), dp(20), dp(12));
+            tvMore.setOnClickListener(v -> {
+                if (hasMore && nextCursor != null && !nextCursor.isEmpty()) query(false);
+            });
+            cResult.addView(tvMore);
+            content.addView(cResult);
+
+            // 导出与清理
+            content.addView(section("导出与清理"));
+            LinearLayout cAct = card();
+            cAct.addView(clickRow("导出当前筛选 JSONL", "按当前过滤条件导出全部匹配记录（忽略分页游标）",
+                    TXT, "", v -> exportCurrent()));
+            cAct.addView(clickRow("清空全部日志", "删除全部 EGLC 分段（含活跃段）；再次点击确认", RED, "", v -> clearLogs()));
+            tvExportPath = tv(12f, SUB, false);
+            tvExportPath.setTextIsSelectable(true);
+            tvExportPath.setPadding(dp(20), dp(4), dp(20), dp(14));
+            cAct.addView(tvExportPath);
+            content.addView(cAct);
+
+            d.setContentView(root);
+            applyFullScreenWindow(d, root);
+            d.show();
+            query(true);
+        }
+
+        LinearLayout inputRow(String title, EditText et) {
+            LinearLayout row = rowBase();
+            row.addView(rowText(title, null, TXT, null), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(160), ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(8);
+            row.addView(et, lp);
+            return row;
+        }
+
+        EditText inputBox(String hint, String initial) {
+            EditText et = new EditText(act);
+            et.setText(initial == null ? "" : initial);
+            et.setHint(hint);
+            et.setHintTextColor(SUB);
+            et.setTextColor(TXT);
+            et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            et.setIncludeFontPadding(false);
+            et.setSingleLine(true);
+            et.setBackground(round(FIELD_BG, 8f));
+            et.setPadding(dp(10), dp(9), dp(10), dp(9));
+            return et;
+        }
+
+        TextView cycleValue(String text) {
+            TextView v = tv(15f, ACCENT, true);
+            v.setText(text);
+            v.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+            v.setPadding(dp(6), dp(6), dp(2), dp(6));
+            v.setClickable(true);
+            return v;
+        }
+
+        LinearLayout cycleRow(String title, String sub, TextView value, View.OnClickListener click) {
+            LinearLayout row = rowBase();
+            row.addView(rowText(title, sub, TXT, null), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(10);
+            row.addView(value, lp);
+            row.setOnClickListener(v -> {
+                if (click != null) click.onClick(v);
+            });
+            return row;
+        }
+
+        int nextLevel(int cur) {
+            int idx = 0;
+            for (int i = 0; i < LOG_LEVEL_VALUES.length; i++) if (LOG_LEVEL_VALUES[i] == cur) idx = i;
+            return LOG_LEVEL_VALUES[(idx + 1) % LOG_LEVEL_VALUES.length];
+        }
+
+        String labelForLevel(int value) {
+            for (int i = 0; i < LOG_LEVEL_VALUES.length; i++) if (LOG_LEVEL_VALUES[i] == value) return LOG_LEVEL_LABELS[i];
+            return "不限";
+        }
+
+        long parseTimeNs(String raw, boolean isEnd) {
+            String s = raw == null ? "" : raw.trim();
+            if (s.isEmpty()) return 0L;
+            long millis;
+            try {
+                if (s.matches("^-?\\d+$")) {
+                    millis = Long.parseLong(s);
+                } else {
+                    String norm = s.replace('T', ' ');
+                    if (norm.length() == 16) norm = norm + ":00";
+                    if (norm.length() == 19) {
+                        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
+                        fmt.setLenient(false);
+                        Date date = fmt.parse(norm);
+                        millis = date == null ? -1 : date.getTime();
+                    } else {
+                        throw new IllegalArgumentException("格式应为 YYYY-MM-DD HH:mm:ss 或毫秒时间戳");
+                    }
+                }
+            } catch (Throwable t) {
+                throw new IllegalArgumentException("时间格式无效：" + s + "（应为 YYYY-MM-DD HH:mm:ss 或毫秒时间戳）");
+            }
+            if (millis <= 0) throw new IllegalArgumentException("时间必须为正数");
+            return millis * 1_000_000L;
+        }
+
+        Bundle filterExtras(String cursor) {
+            Bundle ex = new Bundle();
+            if (minLevel >= 0) ex.putInt("min_level", minLevel);
+            if (maxLevel >= 0) ex.putInt("max_level", maxLevel);
+            long from = parseTimeNs(etFrom.getText().toString(), false);
+            long to = parseTimeNs(etTo.getText().toString(), true);
+            if (from > 0) ex.putLong("from_ns", from);
+            if (to > 0) ex.putLong("to_ns", to);
+            String kw = etKeyword.getText().toString().trim();
+            if (!kw.isEmpty()) ex.putString("keyword", kw);
+            String target = etTarget.getText().toString().trim();
+            if (!target.isEmpty()) ex.putString("target_prefix", target);
+            ex.putInt("limit", pageSize);
+            ex.putString("order", newestFirst ? "newest" : "oldest");
+            if (cursor != null && !cursor.isEmpty()) ex.putString("cursor", cursor);
+            return ex;
+        }
+
+        String formatRecord(JSONObject r) {
+            String ts = r.optString("ts", "");
+            String t = ts;
+            if (ts.length() >= 19 && ts.charAt(10) == 'T') t = ts.substring(5, 10) + " " + ts.substring(11, 19);
+            String target = r.optString("target", "app");
+            String level = r.optString("level", "info");
+            String levelLabel;
+            switch (level == null ? "" : level.toLowerCase(Locale.ROOT)) {
+                case "trace": levelLabel = "TRACE"; break;
+                case "debug": levelLabel = "DEBUG"; break;
+                case "warn": levelLabel = "WARN"; break;
+                case "error": levelLabel = "ERROR"; break;
+                case "fatal": levelLabel = "FATAL"; break;
+                case "info": levelLabel = "INFO"; break;
+                default: levelLabel = level.toUpperCase(Locale.ROOT);
+            }
+            return t + " [" + target + "] [" + levelLabel + "] " + r.optString("message", "");
+        }
+
+        void updateStats(JSONObject st) {
+            if (st == null) st = new JSONObject();
+            long records = st.optLong("records", 0L);
+            long bytes = st.optLong("bytes", 0L);
+            long segments = st.optLong("segments", 0L);
+            long dropped = st.optLong("dropped", 0L);
+            long oldest = st.optLong("oldest_ns", 0L);
+            long newest = st.optLong("newest_ns", 0L);
+            String range = "—";
+            if (oldest > 0 || newest > 0) {
+                SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT);
+                String a = oldest > 0 ? fmt.format(new Date(oldest / 1_000_000L)) : "—";
+                String b = newest > 0 ? fmt.format(new Date(newest / 1_000_000L)) : "—";
+                range = a + " ~ " + b;
+            }
+            String size = bytes < 1024 ? (bytes + " B")
+                    : (bytes < 1024 * 1024 ? String.format(Locale.ROOT, "%.1f KiB", bytes / 1024.0)
+                    : String.format(Locale.ROOT, "%.2f MiB", bytes / (1024.0 * 1024.0)));
+            tvStats.setText("记录 " + records + " 条 · 分段 " + segments + " · 丢弃 " + dropped
+                    + " · 大小 " + size + "\n时间范围 " + range);
+        }
+
+        void query(boolean reset) {
+            if (d == null || !d.isShowing()) return;
+            final Bundle ex;
+            try {
+                ex = filterExtras(reset ? "" : nextCursor);
+            } catch (Throwable t) {
+                toast(t.getMessage() == null ? "过滤条件无效" : t.getMessage());
+                return;
+            }
+            if (!reset) {
+                if (!hasMore || nextCursor == null || nextCursor.isEmpty()) return;
+                tvMore.setText("加载中…");
+            } else {
+                resultText = "";
+                nextCursor = "";
+                hasMore = false;
+                tvResult.setText("正在查询…");
+                tvMore.setText("加载中…");
+            }
+            new Thread(() -> {
+                JSONObject r = callProvider("logs_query", ex);
+                ui.post(() -> {
+                    if (!d.isShowing()) return;
+                    if (!r.optBoolean("ok", false)) {
+                        toast("日志查询失败：" + r.optString("error", "未知错误"));
+                        tvMore.setText(hasMore ? "加载更多（还有更多）" : "查询失败");
+                        return;
+                    }
+                    JSONObject page = r.optJSONObject("page");
+                    JSONArray items = page == null ? null : page.optJSONArray("items");
+                    StringBuilder sb = new StringBuilder(resultText);
+                    if (items != null && items.length() > 0) {
+                        for (int i = 0; i < items.length(); i++) {
+                            JSONObject item = items.optJSONObject(i);
+                            if (item == null) continue;
+                            if (sb.length() > 0) sb.append('\n');
+                            sb.append(formatRecord(item));
+                        }
+                    }
+                    resultText = sb.toString();
+                    tvResult.setText(resultText.isEmpty() ? "没有匹配的日志记录" : resultText);
+                    hasMore = page != null && page.optBoolean("has_more", false);
+                    Object nc = page == null ? null : page.opt("next_cursor");
+                    nextCursor = (nc == null || nc == JSONObject.NULL) ? "" : String.valueOf(nc);
+                    if (hasMore && nextCursor.isEmpty()) hasMore = false;
+                    tvMore.setText(hasMore ? "加载更多（还有更多）" : "没有更多了");
+                    tvMore.setTextColor(hasMore ? ACCENT : SUB);
+                    tvMore.setClickable(hasMore);
+                    updateStats(r.optJSONObject("stats"));
+                });
+            }, "EgMcpUiLogQuery").start();
+        }
+
+        void exportCurrent() {
+            final Bundle ex;
+            try {
+                ex = filterExtras("");
+                ex.remove("cursor");
+            } catch (Throwable t) {
+                toast(t.getMessage() == null ? "过滤条件无效" : t.getMessage());
+                return;
+            }
+            tvExportPath.setText("正在导出…");
+            new Thread(() -> {
+                JSONObject r = callProvider("logs_export", ex);
+                ui.post(() -> {
+                    if (!d.isShowing()) return;
+                    if (r.optBoolean("ok", false)) {
+                        String path = r.optString("path", "");
+                        tvExportPath.setText("已导出：" + path);
+                        copyToClipboard("日志导出路径", path, false);
+                        toast("已导出 JSONL 并复制路径");
+                    } else {
+                        String err = r.optString("error", "未知错误");
+                        tvExportPath.setText("导出失败：" + err);
+                        toast("导出失败：" + err);
+                    }
+                });
+            }, "EgMcpUiLogExport").start();
+        }
+
+        void clearLogs() {
+            if (clearConfirm == 0) {
+                clearConfirm = 1;
+                tvClear = null;
+                toast("再次点击「清空全部日志」确认");
+                // 通过第二次点击才真正清理；为不改变行标题，使用计数 + 短时提示。
+                ui.postDelayed(() -> { clearConfirm = 0; }, 4000);
+                return;
+            }
+            clearConfirm = 0;
+            tvExportPath.setText("正在清空…");
+            new Thread(() -> {
+                JSONObject r = callProvider("logs_clear", new Bundle());
+                ui.post(() -> {
+                    if (!d.isShowing()) return;
+                    if (r.optBoolean("ok", false)) {
+                        tvExportPath.setText("已清空日志（删除 " + r.optLong("removed_segments", 0) + " 个分段）");
+                        toast("日志已清空");
+                        query(true);
+                    } else {
+                        String err = r.optString("error", "未知错误");
+                        tvExportPath.setText("清空失败：" + err);
+                        toast("清空失败：" + err);
+                    }
+                });
+            }, "EgMcpUiLogClear").start();
         }
     }
 
@@ -807,19 +1145,15 @@ public final class McpSettingsPanel {
         boolean running = cfg.optBoolean("running", false);
         int port = cfg.optInt("port", McpServerConfig.DEFAULT_PORT);
         swEnable.setChecked(enabled);
-        String m = McpServerConfig.normalizeMode(cfg.optString("network_mode", ""));
-        if (m == null) m = cfg.optBoolean("bind_all", false) ? McpServerConfig.MODE_ALL : McpServerConfig.MODE_SELECTED;
-        cfgMode = m;
-        cfgSelected = new ArrayList<>();
-        JSONArray sel = cfg.optJSONArray("selected_ips");
-        if (sel != null) {
-            for (int i = 0; i < sel.length(); i++) {
-                String ip = sel.optString(i, "");
-                if (!ip.isEmpty()) cfgSelected.add(ip);
+        cfgBind = new ArrayList<>();
+        JSONArray bind = cfg.optJSONArray("bind_addresses");
+        if (bind != null) {
+            for (int i = 0; i < bind.length(); i++) {
+                String ip = bind.optString(i, "");
+                if (!ip.isEmpty()) cfgBind.add(ip);
             }
         }
-        boolean degraded = cfg.optBoolean("network_degraded", false);
-        if (tvNetHint != null) tvNetHint.setText(modeHint(cfgMode, cfgSelected.size(), degraded));
+        if (tvNetHint != null) tvNetHint.setText(bindHint(cfgBind.size()));
         if (!etPort.hasFocus() || !enabled) etPort.setText(String.valueOf(port));
 
         if (running) {
@@ -843,14 +1177,13 @@ public final class McpSettingsPanel {
         }
         tvUrls.setText(usb.length() == 0 ? "—" : usb.toString());
         String lastErr = cfg.optString("last_error", "");
-        String effMode = cfg.optString("effective_network_mode", cfgMode);
         tvStats.setText("调用 " + cfg.optInt("calls", 0) + " 次"
                 + (engine.isEmpty() ? "" : " · 引擎 " + engine)
-                + " · 网络 " + modeLabel(effMode)
+                + " · 监听 " + cfgBind.size() + " 个地址"
                 + (lastErr.isEmpty() ? "" : " · 最近错误：" + lastErr));
 
         String primary = (allUrls != null && allUrls.length() > 0) ? allUrls.optString(0, "") : null;
-        if (primary == null || primary.isEmpty()) primary = pickPrimaryUrl(port, effMode);
+        if (primary == null || primary.isEmpty()) primary = pickPrimaryUrl(port);
         tvEndpoint.setText(primary);
         refreshTokenView();
 
@@ -858,21 +1191,14 @@ public final class McpSettingsPanel {
         tvLog.setText(logs.trim().isEmpty() ? "—" : logs.trim());
     }
 
-    private static String modeLabel(String mode) {
-        if (McpServerConfig.MODE_ALL.equals(mode)) return "全部网卡";
-        return "所选地址";
-    }
-
-    private static String modeHint(String mode, int selectedCount, boolean degraded) {
-        if (McpServerConfig.MODE_ALL.equals(mode)) return "全部网卡 · 谨慎使用";
+    private static String bindHint(int selectedCount) {
         if (selectedCount <= 0) return "请勾选地址";
         return "已选 " + selectedCount + " 个地址";
     }
 
-    /** 把当前网络模式与勾选地址写入 config_apply 的 extras。 */
+    /** 把当前绑定地址列表写入 config_apply 的 extras。 */
     private void putNetworkExtras(Bundle b) {
-        b.putString("network_mode", cfgMode);
-        b.putStringArrayList("selected_ips", new ArrayList<>(cfgSelected));
+        b.putStringArrayList("bind_addresses", new ArrayList<>(cfgBind));
     }
 
     private int parsePortSafe() {
@@ -894,14 +1220,11 @@ public final class McpSettingsPanel {
         }
     }
 
-    private String pickPrimaryUrl(int port, String mode) {
-        if (McpServerConfig.MODE_ALL.equals(mode)) {
-            return "http://0.0.0.0:" + port + "/mcp";
+    private String pickPrimaryUrl(int port) {
+        for (String ip : cfgBind) {
+            if (ip != null && !ip.isEmpty() && !"0.0.0.0".equals(ip)) return "http://" + ip + ":" + port + "/mcp";
         }
-        for (String ip : cfgSelected) {
-            if (ip != null && !ip.isEmpty()) return "http://" + ip + ":" + port + "/mcp";
-        }
-        return "http://" + McpServerConfig.DEFAULT_SELECTED_IP + ":" + port + "/mcp";
+        return "http://" + McpServerConfig.DEFAULT_BIND_ADDRESS + ":" + port + "/mcp";
     }
 
     private void savePort() {
@@ -915,6 +1238,10 @@ public final class McpSettingsPanel {
         }
         if (p < 1024 || p > 65535) {
             toast("端口范围 1024–65535");
+            return;
+        }
+        if (McpServerConfig.isConflictPort(p)) {
+            toast(McpServerConfig.PORT_CONFLICT_ERROR);
             return;
         }
         etPort.clearFocus();

@@ -21,7 +21,6 @@ import com.elegantgeek.mihomemcp.core.ReadbackCheck;
 import com.elegantgeek.mihomemcp.core.ReadbackPoller;
 import com.elegantgeek.mihomemcp.core.RelayOrderGuard;
 import com.elegantgeek.mihomemcp.core.DeviceSeqStore;
-import com.elegantgeek.mihomemcp.core.KeepAliveSync;
 import com.elegantgeek.mihomemcp.core.NativeLib;
 import com.elegantgeek.mihomemcp.core.mcp.McpServerConfig;
 import com.elegantgeek.mihomemcp.core.mcp.McpServerManager;
@@ -169,28 +168,7 @@ public class MiHomeBackendHook {
                 sReceiverRegistered = true;
                 Log.i(TAG, "relay receiver registered");
                 try { Bridge.log(app, "relay", "米家后端 Hook 已注册中继接收器"); } catch (Throwable ignored) {}
-                if (EgkBridge.isInstalled()) {
-                    try {
-                        BroadcastReceiver sync = new BroadcastReceiver() {
-                            @Override
-                            public void onReceive(Context c, Intent i) {
-                                EgkBridge.handleSyncIntent(i);
-                            }
-                        };
-                        IntentFilter sf = new IntentFilter(KeepAliveSync.ACTION_SYNC);
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            app.registerReceiver(sync, sf, Context.RECEIVER_EXPORTED);
-                        } else {
-                            app.registerReceiver(sync, sf);
-                        }
-                    } catch (Throwable t) {
-                        Log.w(TAG, "egk sync receiver failed: " + t);
-                    }
-                }
                 if (mainProc) {
-                    Thread syncThread = new Thread(() -> EgkBridge.syncFromProvider(app), "EgkSyncInit");
-                    syncThread.setDaemon(true);
-                    syncThread.start();
                     Thread bootThread = new Thread(() -> {
                         try {
                             if (McpServerConfig.isEnabled(app)) McpServerManager.ensureStarted(app);

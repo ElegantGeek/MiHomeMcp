@@ -24,17 +24,19 @@ public class ControlDeviceTool implements McpTool {
         props.put("action", ListDevicesTool.schemaProp("string",
                 "on/off/toggle/brightness/brightness_delta/colorTemp/targetTemp/mode/set_prop/call_action/raw（必填）"));
         props.put("value", ListDevicesTool.schemaProp("string", "目标值：亮度/色温/温度数字，或 set_prop 的属性值（数字/字符串/布尔）"));
+        props.put("valueText", ListDevicesTool.schemaProp("string", "set_prop 的属性字符串值（如枚举描述/文本；与 value 二选一）"));
         props.put("delta", ListDevicesTool.schemaProp("number", "亮度增减量（brightness_delta 用）"));
         props.put("mode", ListDevicesTool.schemaProp("string", "模式（mode 用）：枚举值或枚举描述，如“制冷”"));
         props.put("name", ListDevicesTool.schemaProp("string", "能力树里的属性 nameType（set_prop）或动作 nameType（call_action），如 on/brightness/turn-on"));
         props.put("args", ListDevicesTool.schemaProp("array", "动作入参数组（call_action / raw 动作用）"));
+        props.put("argsJson", ListDevicesTool.schemaProp("string", "动作入参 JSON 数组/对象字符串（call_action / raw 用；与 args 二选一）"));
         props.put("siid", ListDevicesTool.schemaProp("number", "spec 服务 id（raw 用）"));
         props.put("piid", ListDevicesTool.schemaProp("number", "spec 属性 id（raw 用）"));
         props.put("aiid", ListDevicesTool.schemaProp("number", "spec 动作 id（raw 用）"));
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("type", "object");
         schema.put("properties", props);
-        schema.put("required", java.util.Collections.singletonList("id"));
+        schema.put("required", java.util.Arrays.asList("id", "action"));
         return schema;
     }
 
@@ -59,6 +61,24 @@ public class ControlDeviceTool implements McpTool {
             case "call_action": case "callaction": case "invoke_action": case "执行动作": return "call_action";
             case "raw": return "raw";
             default: return null;
+        }
+    }
+
+    private static Object extraArgs(Map<String, Object> args) throws McpException {
+        Object extra = MiniJson.get(args, "args");
+        if (extra != null) return extra;
+        String json = MiniJson.asString(MiniJson.get(args, "argsJson"), "").trim();
+        if (json.isEmpty()) return null;
+        try {
+            Object parsed = MiniJson.parse(json);
+            if (!(parsed instanceof java.util.List) && !(parsed instanceof java.util.Map)) {
+                throw new McpException(McpException.CODE_INVALID_PARAMS, "argsJson 必须是 JSON 数组或对象");
+            }
+            return parsed;
+        } catch (McpException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new McpException(McpException.CODE_INVALID_PARAMS, "argsJson 不是合法 JSON: " + t.getMessage());
         }
     }
 
@@ -115,7 +135,8 @@ public class ControlDeviceTool implements McpTool {
                 if (name.isEmpty()) name = MiniJson.asString(MiniJson.get(args, "nameType"), "").trim();
                 if (name.isEmpty()) throw new McpException(McpException.CODE_INVALID_PARAMS, "set_prop 需要能力树属性 name（nameType）");
                 Object v = MiniJson.get(args, "value");
-                if (v == null) throw new McpException(McpException.CODE_INVALID_PARAMS, "set_prop 缺少 value");
+                if (v == null) v = MiniJson.get(args, "valueText");
+                if (v == null) throw new McpException(McpException.CODE_INVALID_PARAMS, "set_prop 缺少 value / valueText");
                 callArgs.put("name", name);
                 callArgs.put("value", numValue(v));
                 break;
@@ -125,7 +146,7 @@ public class ControlDeviceTool implements McpTool {
                 if (name.isEmpty()) name = MiniJson.asString(MiniJson.get(args, "nameType"), "").trim();
                 if (name.isEmpty()) throw new McpException(McpException.CODE_INVALID_PARAMS, "call_action 需要能力树动作 name（nameType）");
                 callArgs.put("name", name);
-                Object extra = MiniJson.get(args, "args");
+                Object extra = extraArgs(args);
                 if (extra != null) callArgs.put("args", extra);
                 break;
             }
@@ -137,9 +158,10 @@ public class ControlDeviceTool implements McpTool {
                 callArgs.put("siid", MiniJson.asInt(siid, -1));
                 if (piid != null) callArgs.put("piid", MiniJson.asInt(piid, -1));
                 if (aiid != null) callArgs.put("aiid", MiniJson.asInt(aiid, -1));
-                Object extra = MiniJson.get(args, "args");
+                Object extra = extraArgs(args);
                 if (extra != null) callArgs.put("args", extra);
-                if (args.containsKey("value")) callArgs.put("value", numValue(args.get("value")));
+                Object v = args.containsKey("value") ? args.get("value") : args.get("valueText");
+                if (v != null) callArgs.put("value", numValue(v));
                 break;
             }
             default:

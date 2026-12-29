@@ -6,13 +6,13 @@ import json, os, socket, subprocess, sys, time, urllib.request, urllib.error, co
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "rust/mihome-mcp-rs/target/debug/mock_server")
 FIX = os.path.join(ROOT, "rust/mihome-mcp-rs/fixtures")
-TOKEN = "testtoken1234567890abcdef"
+AUTH = __import__("uuid").uuid4().hex
 
 def free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
 PORT = free_port()
-proc = subprocess.Popen([BIN, "--port", str(PORT), "--token", TOKEN, "--fixtures", FIX],
+proc = subprocess.Popen([BIN, "--port", str(PORT), "--token", AUTH, "--fixtures", FIX],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 line = proc.stdout.readline().strip()
 if not line.startswith("READY"):
@@ -27,9 +27,9 @@ def check(name, ok, detail=""):
     else: failed += 1; print("FAIL", name, "::", str(detail)[:400])
 
 ACCEPT = "application/json, text/event-stream"
-def post(body, token=TOKEN, path="/mcp", headers=None, raw=None, method="POST"):
+def post(body, auth=AUTH, path="/mcp", headers=None, raw=None, method="POST"):
     h = {"Content-Type": "application/json", "Accept": ACCEPT}
-    if token is not None: h["Authorization"] = "Bearer " + token
+    if auth is not None: h["Authorization"] = "Bearer " + auth
     if headers: h.update(headers)
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=data, headers=h, method=method)
@@ -40,19 +40,19 @@ def post(body, token=TOKEN, path="/mcp", headers=None, raw=None, method="POST"):
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace"), dict(e.headers)
 
-def rpc(method, params=None, ident=1, token=TOKEN, headers=None):
+def rpc(method, params=None, ident=1, auth=AUTH, headers=None):
     body = {"jsonrpc": "2.0", "id": ident, "method": method}
     if params is not None: body["params"] = params
-    st, b, h = post(body, token=token, headers=headers)
+    st, b, h = post(body, auth=auth, headers=headers)
     try: return st, json.loads(b), h
     except Exception: return st, {"_raw": b}, h
 
 try:
     # --- 鉴权 ---
-    st, b, _ = post({"jsonrpc":"2.0","id":1,"method":"ping"}, token=None)
-    check("no-token-401", st == 401, f"{st} {b[:120]}")
-    st, b, _ = post({"jsonrpc":"2.0","id":1,"method":"ping"}, token="wrong")
-    check("bad-token-401", st == 401, f"{st} {b[:120]}")
+    st, b, _ = post({"jsonrpc":"2.0","id":1,"method":"ping"}, auth=None)
+    check("no-auth-401", st == 401, f"{st} {b[:120]}")
+    st, b, _ = post({"jsonrpc":"2.0","id":1,"method":"ping"}, auth="wrong")
+    check("bad-auth-401", st == 401, f"{st} {b[:120]}")
 
     # --- initialize ---
     st, d, h = rpc("initialize", {"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}})
@@ -133,7 +133,7 @@ try:
     # --- chunked 请求体 ---
     sk = socket.create_connection(("127.0.0.1", PORT), timeout=10)
     body = json.dumps({"jsonrpc":"2.0","id":13,"method":"ping"}).encode()
-    req = (f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nAuthorization: Bearer {TOKEN}\r\n"
+    req = (f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nAuthorization: Bearer {AUTH}\r\n"
            f"Content-Type: application/json\r\nAccept: {ACCEPT}\r\nTransfer-Encoding: chunked\r\n\r\n"
            f"{len(body):x}\r\n").encode() + body + b"\r\n0\r\n\r\n"
     sk.sendall(req); resp = b""

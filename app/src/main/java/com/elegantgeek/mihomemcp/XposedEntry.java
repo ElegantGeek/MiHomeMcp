@@ -4,7 +4,6 @@ import android.content.pm.ApplicationInfo;
 import android.util.Log;
 
 import com.elegantgeek.mihomemcp.hooks.Bridge;
-import com.elegantgeek.mihomemcp.hooks.EgkBridge;
 import com.elegantgeek.mihomemcp.hooks.MiHomeBackendHook;
 import com.elegantgeek.mihomemcp.core.NativeLib;
 
@@ -75,9 +74,6 @@ public class XposedEntry extends XposedModule {
         try {
             if (PKG_MIHOME.equals(pkg)) {
                 boolean mainProc = mProcessName == null || mProcessName.isEmpty() || PKG_MIHOME.equals(mProcessName);
-                if (mainProc) {
-                    try { EgkBridge.install(this, cl); } catch (Throwable t) { logi("egk", "bridge install: " + t); }
-                }
                 new MiHomeBackendHook(this, cl, pkg, ai, mainProc).install();
             }
         } catch (Throwable t) {

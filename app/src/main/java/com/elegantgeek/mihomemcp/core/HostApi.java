@@ -12,7 +12,7 @@ import com.elegantgeek.mihomemcp.core.mcp.McpProviderBackend;
 import com.elegantgeek.mihomemcp.core.mcp.McpServerConfig;
 import com.elegantgeek.mihomemcp.core.mcp.McpServerManager;
 import com.elegantgeek.mihomemcp.core.mcp.MiniJson;
-import com.elegantgeek.mihomemcp.hooks.EgkBridge;
+
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -44,18 +44,17 @@ public final class HostApi {
                         ? extras.getBoolean("enabled", McpServerConfig.isEnabled(app)) : McpServerConfig.isEnabled(app);
                 int port = extras != null && extras.containsKey("port")
                         ? extras.getInt("port", McpServerConfig.port(app)) : McpServerConfig.port(app);
-                String mode = McpServerConfig.parseModeExtra(extras, McpServerConfig.networkMode(app));
-                List<String> rawIps = McpServerConfig.parseIpsExtra(extras);
                 List<String> ips;
                 try {
-                    if (McpServerConfig.MODE_SELECTED.equals(mode)) {
-                        ips = rawIps != null ? McpServerConfig.validateSelectedIps(rawIps)
-                                : McpServerConfig.validSelectedIps(app);
+                    if (McpServerConfig.isConflictPort(port)) {
+                        throw new IllegalArgumentException(McpServerConfig.PORT_CONFLICT_ERROR);
+                    }
+                    List<String> rawIps = McpServerConfig.parseBindAddressesExtra(extras);
+                    if (rawIps != null) {
+                        ips = McpServerConfig.validateBindAddresses(rawIps);
                         if (ips.isEmpty()) {
-                            throw new IllegalArgumentException("仅所选地址至少需要勾选一个 IPv4 地址（如 127.0.0.1），或改用全部网卡");
+                            throw new IllegalArgumentException("至少需要勾选一个具体 IPv4 地址（如 127.0.0.1）");
                         }
-                    } else if (rawIps != null) {
-                        ips = McpServerConfig.validateSelectedIps(rawIps);
                     } else {
                         ips = null;
                     }
@@ -67,9 +66,8 @@ public final class HostApi {
                 }
                 port = Math.max(1024, Math.min(65535, port));
                 McpServerConfig.setPort(app, port);
-                McpServerConfig.setNetwork(app, mode, ips);
+                if (ips != null) McpServerConfig.setBindAddresses(app, ips);
                 McpServerConfig.setEnabled(app, enabled);
-                try { EgkBridge.setEnabled(enabled); } catch (Throwable ignored) {}
                 if (enabled) {
                     boolean was = McpServerManager.isRunning();
                     if (was) {
@@ -88,6 +86,43 @@ public final class HostApi {
                     McpServerManager.updateConfigAndRestart(app, McpServerConfig.port(app));
                 }
                 return buildConfig(app);
+            }
+            if ("logs_query".equals(m)) {
+                JSONObject filters = buildLogFilters(extras);
+                JSONObject page = EgLc.query(filters);
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("page", page);
+                o.put("stats", EgLc.stats());
+                return o;
+            }
+            if ("logs_stats".equals(m)) {
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("stats", EgLc.stats());
+                return o;
+            }
+            if ("logs_export".equals(m)) {
+                JSONObject filters = buildLogFilters(extras);
+                String path = EgLc.exportDefault(filters);
+                JSONObject o = new JSONObject();
+                o.put("ok", path != null && !path.isEmpty());
+                o.put("path", path == null ? "" : path);
+                if (path == null || path.isEmpty()) {
+                    o.put("error", "日志导出失败或 EGLC 不可用：" + EgLc.loadError());
+                }
+                return o;
+            }
+            if ("logs_clear".equals(m)) {
+                long beforeNs = extras == null ? 0L : extras.getLong("before_ns", 0L);
+                long removed = EgLc.clearBefore(beforeNs);
+                JSONObject o = new JSONObject();
+                o.put("ok", removed >= 0);
+                o.put("removed_segments", removed);
+                if (removed < 0) {
+                    o.put("error", "日志清理失败或 EGLC 不可用：" + EgLc.loadError());
+                }
+                return o;
             }
             if ("list".equals(m)) {
                 McpProviderBackend backend = new McpProviderBackend(app);
@@ -114,6 +149,33 @@ public final class HostApi {
         }
     }
 
+    /** 从 Provider / 面板 extras 构造 EGLC 查询过滤条件。 */
+    private static JSONObject buildLogFilters(Bundle extras) {
+        JSONObject f = new JSONObject();
+        if (extras == null) return f;
+        try {
+            String queryJson = extras.getString("query_json", "");
+            if (queryJson != null && !queryJson.trim().isEmpty()) {
+                JSONObject parsed = new JSONObject(queryJson);
+                java.util.Iterator<String> it = parsed.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    f.put(k, parsed.opt(k));
+                }
+            }
+            if (extras.containsKey("min_level")) f.put("min_level", extras.getInt("min_level", -1));
+            if (extras.containsKey("max_level")) f.put("max_level", extras.getInt("max_level", -1));
+            if (extras.containsKey("from_ns")) f.put("from_ns", extras.getLong("from_ns", 0L));
+            if (extras.containsKey("to_ns")) f.put("to_ns", extras.getLong("to_ns", 0L));
+            if (extras.containsKey("target_prefix")) f.put("target_prefix", extras.getString("target_prefix", ""));
+            if (extras.containsKey("keyword")) f.put("keyword", extras.getString("keyword", ""));
+            if (extras.containsKey("cursor")) f.put("cursor", extras.getString("cursor", ""));
+            if (extras.containsKey("limit")) f.put("limit", extras.getInt("limit", 200));
+            if (extras.containsKey("order")) f.put("order", extras.getString("order", "newest"));
+        } catch (Throwable ignored) {}
+        return f;
+    }
+
     public static JSONObject buildConfig(Context c) {
         JSONObject o = McpServerManager.status(c);
         try {
@@ -121,19 +183,18 @@ public final class HostApi {
             o.put("ok", true);
             o.put("enabled", McpServerConfig.isEnabled(app));
             o.put("port", McpServerManager.isRunning() ? McpServerManager.runningPort() : McpServerConfig.port(app));
-            o.put("bind_all", McpServerConfig.bindAll(app));
-            o.put("network_mode", McpServerConfig.networkMode(app));
-            o.put("effective_network_mode", McpServerManager.resolveEffectiveMode(app));
-            o.put("network_degraded", McpServerManager.isNetworkDegraded(app));
-            JSONArray sel = new JSONArray();
-            for (String ip : McpServerConfig.validSelectedIps(app)) sel.put(ip);
-            o.put("selected_ips", sel);
+            JSONArray bind = new JSONArray();
+            List<String> activeAddrs = McpServerManager.isRunning()
+                    ? EgmHost.bindAddresses() : McpServerConfig.validBindAddresses(app);
+            for (String ip : activeAddrs) bind.put(ip);
+            o.put("bind_addresses", bind);
+            o.put("network", McpServerConfig.networkJson(activeAddrs));
             o.put("network_interfaces", McpServerManager.networkInterfaces());
             String token = McpServerConfig.token(app);
             o.put("token", token);
             o.put("token_masked", EgmToken.mask(token));
-            o.put("rust_version", "");
             o.put("egm_version", EgmHost.version());
+            o.put("server_version", McpJsonRpc.SERVER_VERSION);
             o.put("log_backend", "eglc");
             JSONArray ips = new JSONArray();
             for (String ip : McpServerManager.localIpv4()) ips.put(ip);
@@ -142,7 +203,9 @@ public final class HostApi {
             for (String u : McpServerManager.serverUrls(app)) allUrls.put(u);
             o.put("all_urls", allUrls);
             o.put("ai_config", McpServerManager.buildAiConfig(app));
-            String logs = new DeviceStore(app).logs();
+            // 面板“最近日志”直接来自 EGLC 查询，不再读取旧版内存日志文件。
+            try { EgLc.init(app); } catch (Throwable ignored) {}
+            String logs = EgLc.recentText(200);
             if (logs != null && logs.length() > 1600) logs = logs.substring(logs.length() - 1600);
             o.put("log_tail", logs == null ? "" : logs);
         } catch (Throwable ignored) {}

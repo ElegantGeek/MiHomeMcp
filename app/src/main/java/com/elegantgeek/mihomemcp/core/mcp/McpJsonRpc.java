@@ -18,11 +18,14 @@ public final class McpJsonRpc {
             "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"));
     public static final String PROTOCOL_VERSION = "2025-06-18";
     public static final String SERVER_NAME = "mihome-mcp";
-    public static final String SERVER_VERSION = "1.1.0";
+    public static final String SERVER_VERSION = "1.9.0";
     public static final String INSTRUCTIONS =
             "米家设备 MCP 服务。先调用 list_devices 获取设备 id（含房间、品类、在线与开关状态），"
-                    + "再用 control_device 控制（on/off/toggle/brightness/brightness_delta/colorTemp/targetTemp/mode/raw），"
-                    + "get_device_state 读取状态，list_rooms / list_sensors 查看房间与传感器，refresh_devices 刷新缓存。"
+                    + "再用 get_device_state 读取状态、control_device 控制设备（on/off/toggle/brightness/brightness_delta/"
+                    + "colorTemp/targetTemp/mode/set_prop/call_action/raw）、speaker_control 控制小爱音箱；"
+                    + "get_device_capabilities / get_device_properties 读取能力树与任意属性，"
+                    + "list_rooms / list_sensors 查看房间与传感器，refresh_devices 刷新设备缓存。"
+                    + "list_scenes / run_scene 当前宿主场景入口尚未接入，会返回能力不支持错误。"
                     + "设备状态来自米家 App 本机桥接，不经过小米云 API。";
 
     private McpJsonRpc() {}

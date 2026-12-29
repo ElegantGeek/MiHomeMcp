@@ -22,19 +22,19 @@ public final class ControlGate {
 
     private ControlGate() {}
 
-    /** 单飞锁进入结果。token 为归属句柄，仅持 token 者可释放，避免 busy 方误删在途持有者的锁。 */
+    /** 单飞锁进入结果。lease 为归属句柄，仅持 lease 者可释放，避免 busy 方误删在途持有者的锁。 */
     public static final class Enter {
         public final boolean entered;
         public final boolean busy;
-        public final Object token;
+        public final Object lease;
 
-        private Enter(boolean entered, boolean busy, Object token) {
+        private Enter(boolean entered, boolean busy, Object lease) {
             this.entered = entered;
             this.busy = busy;
-            this.token = token;
+            this.lease = lease;
         }
 
-        static Enter entered(Object token) { return new Enter(true, false, token); }
+        static Enter entered(Object lease) { return new Enter(true, false, lease); }
         static Enter busy() { return new Enter(false, true, null); }
     }
 
@@ -43,7 +43,7 @@ public final class ControlGate {
      *
      * @param deviceId 设备 id；null/空归入匿名槽位
      * @param waitMs  等待预算（毫秒），后台线程内等待，不阻塞主线程
-     * @return entered=true 已抢到（token 非空）；busy=true 等待预算内仍在途，拒绝本条（token=null）
+     * @return entered=true 已抢到（lease 非空）；busy=true 等待预算内仍在途，拒绝本条（lease=null）
      */
     public static Enter tryEnter(String deviceId, long waitMs) {
         String id = normalizeId(deviceId);
@@ -68,14 +68,14 @@ public final class ControlGate {
     }
 
     /**
-     * 释放某设备单飞锁。仅当 map 中当前持有者与 token 一致时才删除并唤醒排队者；
-     * token=null（busy 方）直接返回，不会误删在途持有者的锁。必须与 tryEnter 配对在 finally 中调用。
+     * 释放某设备单飞锁。仅当 map 中当前持有者与 lease 一致时才删除并唤醒排队者；
+     * lease=null（busy 方）直接返回，不会误删在途持有者的锁。必须与 tryEnter 配对在 finally 中调用。
      */
-    public static void release(String deviceId, Object token) {
-        if (token == null) return;
+    public static void release(String deviceId, Object lease) {
+        if (lease == null) return;
         String id = normalizeId(deviceId);
         Object m = FLIGHT.get(id);
-        if (m == token) {
+        if (m == lease) {
             FLIGHT.remove(id);
             synchronized (m) { m.notifyAll(); }
         }

@@ -44,7 +44,7 @@ public class McpRegistry {
         return out;
     }
 
-    /** 内置米家原生工具（11 个，另有 2 个 EGM 服务诊断工具）。 */
+    /** 内置米家原生工具（11 个）；EGM 服务状态查询走宿主 EgmHost/HostApi，不作为 MCP 工具暴露。 */
     public static McpRegistry defaultRegistry() {
         McpRegistry r = new McpRegistry();
         r.register(new ListDevicesTool());

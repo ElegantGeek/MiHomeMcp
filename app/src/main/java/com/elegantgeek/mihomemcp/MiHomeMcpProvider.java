@@ -3,16 +3,13 @@ package com.elegantgeek.mihomemcp;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
 
-import com.elegantgeek.egm.EgmToken;
-import com.elegantgeek.mihomemcp.core.DeviceStore;
-import com.elegantgeek.mihomemcp.core.KeepAliveSync;
+import com.elegantgeek.mihomemcp.core.HostApi;
 import com.elegantgeek.mihomemcp.core.MiHomeRelay;
 import com.elegantgeek.mihomemcp.core.log.EgLc;
 import com.elegantgeek.mihomemcp.core.mcp.McpBackend;
@@ -21,19 +18,14 @@ import com.elegantgeek.mihomemcp.core.mcp.McpDeviceView;
 import com.elegantgeek.mihomemcp.core.mcp.McpJsonRpc;
 import com.elegantgeek.mihomemcp.core.mcp.McpProviderBackend;
 import com.elegantgeek.mihomemcp.core.mcp.McpRegistry;
-import com.elegantgeek.mihomemcp.core.mcp.McpServerConfig;
-import com.elegantgeek.mihomemcp.core.mcp.McpServerManager;
 import com.elegantgeek.mihomemcp.core.mcp.McpStateView;
 import com.elegantgeek.mihomemcp.core.mcp.MiniJson;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -120,67 +112,12 @@ public class MiHomeMcpProvider extends ContentProvider {
             }
             if (!callerAllowed()) return okJson(err("caller not allowed"));
 
-            if ("ping".equals(m)) {
-                JSONObject o = new JSONObject();
-                o.put("ok", true);
-                o.put("name", McpJsonRpc.SERVER_NAME);
-                o.put("version", McpJsonRpc.SERVER_VERSION);
-                o.put("ts", System.currentTimeMillis());
-                return okJson(o);
-            }
-            if ("status".equals(m)) {
-                return okJson(McpServerManager.status(c));
-            }
-            if ("config_get".equals(m)) {
-                return okJson(buildConfig(c));
-            }
-            if ("config_apply".equals(m)) {
-                boolean enabled = extras != null && extras.containsKey("enabled")
-                        ? extras.getBoolean("enabled", McpServerConfig.isEnabled(c)) : McpServerConfig.isEnabled(c);
-                int port = extras != null && extras.containsKey("port")
-                        ? extras.getInt("port", McpServerConfig.port(c)) : McpServerConfig.port(c);
-                String mode = McpServerConfig.parseModeExtra(extras, McpServerConfig.networkMode(c));
-                List<String> rawIps = McpServerConfig.parseIpsExtra(extras);
-                List<String> ips;
-                try {
-                    if (McpServerConfig.MODE_SELECTED.equals(mode)) {
-                        ips = rawIps != null ? McpServerConfig.validateSelectedIps(rawIps)
-                                : McpServerConfig.validSelectedIps(c);
-                        if (ips.isEmpty()) {
-                            throw new IllegalArgumentException("仅所选地址至少需要勾选一个 IPv4 地址（如 127.0.0.1），或改用全部网卡");
-                        }
-                    } else if (rawIps != null) {
-                        ips = McpServerConfig.validateSelectedIps(rawIps);
-                    } else {
-                        ips = null;
-                    }
-                } catch (Throwable t) {
-                    return okJson(err(t.getMessage() == null ? t.toString() : t.getMessage()));
-                }
-                port = Math.max(1024, Math.min(65535, port));
-                McpServerConfig.setPort(c, port);
-                McpServerConfig.setNetwork(c, mode, ips);
-                McpServerConfig.setEnabled(c, enabled);
-                KeepAliveSync.send(c, enabled);
-                if (enabled) {
-                    boolean was = McpServerManager.isRunning();
-                    if (was) {
-                        McpServerManager.updateConfigAndRestart(c, port);
-                    } else if (!McpServerManager.start(c)) {
-                        // 失败时再试一次 updateConfigAndRestart 口径保持一致
-                        McpServerManager.updateConfigAndRestart(c, port);
-                    }
-                } else {
-                    McpServerManager.stop(c);
-                }
-                return okJson(buildConfig(c));
-            }
-            if ("token_reset".equals(m)) {
-                McpServerConfig.regenerateToken(c);
-                if (McpServerManager.isRunning() || McpServerConfig.isEnabled(c)) {
-                    McpServerManager.updateConfigAndRestart(c, McpServerConfig.port(c));
-                }
-                return okJson(buildConfig(c));
+            if ("ping".equals(m) || "status".equals(m) || "config_get".equals(m)
+                    || "config_apply".equals(m) || "token_reset".equals(m)
+                    || "logs_query".equals(m) || "logs_stats".equals(m)
+                    || "logs_export".equals(m) || "logs_clear".equals(m)) {
+                // 与米家进程内设置面板共用同一套 HostApi 逻辑（EGM 0.7.0 配置/状态 + EGLC 日志能力），避免双口径。
+                return okJson(HostApi.call(c, m, extras));
             }
             if ("ensure_mihome".equals(m)) {
                 JSONObject p = MiHomeRelay.ping(c);
@@ -237,41 +174,6 @@ public class MiHomeMcpProvider extends ContentProvider {
         } catch (Throwable t) {
             return okJson(err(t.getMessage() == null ? t.toString() : t.getMessage()));
         }
-    }
-
-    private JSONObject buildConfig(Context c) {
-        JSONObject o = McpServerManager.status(c);
-        try {
-            o.put("ok", true);
-            o.put("enabled", McpServerConfig.isEnabled(c));
-            o.put("port", McpServerManager.isRunning() ? McpServerManager.runningPort() : McpServerConfig.port(c));
-            o.put("bind_all", McpServerConfig.bindAll(c));
-            o.put("network_mode", McpServerConfig.networkMode(c));
-            o.put("effective_network_mode", McpServerManager.resolveEffectiveMode(c));
-            o.put("network_degraded", McpServerManager.isNetworkDegraded(c));
-            JSONArray sel = new JSONArray();
-            for (String ip : McpServerConfig.validSelectedIps(c)) sel.put(ip);
-            o.put("selected_ips", sel);
-            o.put("network_interfaces", McpServerManager.networkInterfaces());
-            String token = McpServerConfig.token(c);
-            o.put("token", token);
-            o.put("token_masked", EgmToken.mask(token));
-            o.put("rust_version", "");
-            o.put("egm_version", com.elegantgeek.mihomemcp.core.mcp.EgmHost.version());
-            o.put("log_backend", "eglc");
-            JSONArray ips = new JSONArray();
-            for (String ip : McpServerManager.localIpv4()) ips.put(ip);
-            o.put("ips", ips);
-            JSONArray allUrls = new JSONArray();
-            for (String u : McpServerManager.serverUrls(c)) allUrls.put(u);
-            o.put("all_urls", allUrls);
-            o.put("ai_config", McpServerManager.buildAiConfig(c));
-            String logs = new DeviceStore(c).logs();
-            if (logs != null && logs.length() > 1600) logs = logs.substring(logs.length() - 1600);
-            o.put("log_tail", logs == null ? "" : logs);
-        } catch (Throwable ignored) {
-        }
-        return o;
     }
 
     @Override

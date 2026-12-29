@@ -3,12 +3,12 @@ package com.elegantgeek.mihomemcp.core.mcp;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** 执行米家本地场景/自动化。场景入口未探测到时返回能力不支持（-32002）。 */
+/** 执行米家本地场景/自动化。场景入口未接入时返回能力不支持（-32002）。 */
 public class RunSceneTool implements McpTool {
 
     @Override public String name() { return "run_scene"; }
 
-    @Override public String description() { return "按 id 或名称执行米家场景（本地入口待真机探测）。"; }
+    @Override public String description() { return "按 id 或名称执行米家场景；当前宿主场景入口尚未接入，调用会返回能力不支持错误。"; }
 
     @Override public Map<String, Object> inputSchema() {
         Map<String, Object> props = new LinkedHashMap<>();

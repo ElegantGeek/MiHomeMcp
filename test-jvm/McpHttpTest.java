@@ -63,11 +63,11 @@ public class McpHttpTest {
 
     static class Resp { int status; String body; String ctype; Map<String, List<String>> headers; }
 
-    static Resp http(int port, String method, String path, String token, String body, String origin) throws Exception {
+    static Resp http(int port, String method, String path, String auth, String body, String origin) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection();
         c.setRequestMethod(method);
         c.setConnectTimeout(3000); c.setReadTimeout(8000);
-        if (token != null) c.setRequestProperty("Authorization", "Bearer " + token);
+        if (auth != null) c.setRequestProperty("Authorization", "Bearer " + auth);
         if (origin != null) c.setRequestProperty("Origin", origin);
         if (body != null) {
             c.setDoOutput(true);
@@ -107,11 +107,11 @@ public class McpHttpTest {
     }
 
     public static void main(String[] args) throws Exception {
-        String TOKEN = "testtoken1234567890abcdef";
+        String AUTH = java.util.UUID.randomUUID().toString().replace("-", "");
         StubBackend stub = new StubBackend();
         McpRegistry reg = McpRegistry.defaultRegistry();
         final int[] rpcCount = {0};
-        McpHttpHandler h = new McpHttpHandler(TOKEN, reg, stub, (m, t, ok, e, ms) -> rpcCount[0]++);
+        McpHttpHandler h = new McpHttpHandler(AUTH, reg, stub, (m, t, ok, e, ms) -> rpcCount[0]++);
         McpHttpServer srv = new McpHttpServer(0, "127.0.0.1", h, null);
         srv.start();
         int port = srv.getPort();
@@ -119,12 +119,12 @@ public class McpHttpTest {
 
         // 1. 未鉴权
         Resp r = http(port, "POST", "/mcp", null, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", null);
-        check("no-token-401", r.status == 401, "status=" + r.status + " body=" + r.body);
+        check("no-auth-401", r.status == 401, "status=" + r.status + " body=" + r.body);
         r = http(port, "POST", "/mcp", "wrong", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", null);
-        check("bad-token-401", r.status == 401, "status=" + r.status);
+        check("bad-auth-401", r.status == 401, "status=" + r.status);
 
         // 2. initialize 版本协商
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}", null);
         Map<String, Object> m = MiniJson.asMap(MiniJson.parse(r.body));
         Map<String, Object> res = MiniJson.asMap(m.get("result"));
         check("init-200", r.status == 200 && res != null, "status=" + r.status + " body=" + r.body);
@@ -134,20 +134,20 @@ public class McpHttpTest {
         check("init-instructions", res != null && String.valueOf(res.get("instructions")).contains("list_devices"), "");
         check("ctype-json", r.ctype != null && r.ctype.contains("application/json"), String.valueOf(r.ctype));
 
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}", null);
         Map<String, Object> res2 = MiniJson.asMap(MiniJson.asMap(MiniJson.parse(r.body)).get("result"));
         check("init-fallback-version", "2025-06-18".equals(res2.get("protocolVersion")), String.valueOf(res2));
 
         // 3. 通知 -> 202 空体
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", null);
         check("notify-202", r.status == 202 && (r.body == null || r.body.isEmpty()), "status=" + r.status + " body=" + r.body);
 
         // 4. ping
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}", null);
         check("ping-200", r.status == 200 && r.body.contains("\"ok\":true"), r.body);
 
         // 5. tools/list
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}", null);
         Map<String, Object> listRes = MiniJson.asMap(MiniJson.asMap(MiniJson.parse(r.body)).get("result"));
         List<?> tools = (List<?>) listRes.get("tools");
         check("tools-list-10", r.status == 200 && tools != null && tools.size() == 10, "size=" + (tools == null ? -1 : tools.size()));
@@ -156,7 +156,7 @@ public class McpHttpTest {
         check("tools-have-schema", names.toString().equals("list_devices,get_device_state,control_device,list_rooms,list_scenes,run_scene,refresh_devices,list_sensors,"), names.toString());
 
         // 6. tools/call list_devices
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"list_devices\",\"arguments\":{\"room\":\"示例房间B\"}}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"list_devices\",\"arguments\":{\"room\":\"示例房间B\"}}}", null);
         Map<String, Object> callRes = MiniJson.asMap(MiniJson.asMap(MiniJson.parse(r.body)).get("result"));
         check("call-list_devices", r.status == 200 && callRes != null && Boolean.FALSE.equals(callRes.get("isError")), r.body);
         Map<String, Object> sc = callRes == null ? null : MiniJson.asMap(callRes.get("structuredContent"));
@@ -164,48 +164,48 @@ public class McpHttpTest {
         check("list_devices-content", callRes != null && String.valueOf(callRes.get("content")).contains("示例传感器B"), String.valueOf(callRes));
 
         // 7. control_device：中文同义词 + 亮度钳制
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"打开\"}}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"打开\"}}}", null);
         check("control-cn-action", r.status == 200 && "on".equals(stub.lastAction), "action=" + stub.lastAction + " body=" + r.body);
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"brightness\",\"value\":150}}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"brightness\",\"value\":150}}}", null);
         check("control-brightness-clamp", "brightness".equals(stub.lastAction) && stub.lastControlArgs != null && Long.valueOf(100L).equals(asLong(stub.lastControlArgs.get("value"))), String.valueOf(stub.lastControlArgs));
 
         // 8. 未知工具 & 缺参数
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}", null);
         Map<String, Object> er = MiniJson.asMap(MiniJson.asMap(MiniJson.parse(r.body)).get("error"));
         check("unknown-tool-32002", er != null && Long.valueOf(-32002L).equals(asLong(er.get("code"))), r.body);
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"get_device_state\",\"arguments\":{}}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"get_device_state\",\"arguments\":{}}}", null);
         er = MiniJson.asMap(MiniJson.asMap(MiniJson.parse(r.body)).get("error"));
         check("missing-id-32602", er != null && Long.valueOf(-32602L).equals(asLong(er.get("code"))), r.body);
 
         // 9. list_scenes 能力不支持
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"list_scenes\",\"arguments\":{}}}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"list_scenes\",\"arguments\":{}}}", null);
         er = MiniJson.asMap(MiniJson.asMap(MiniJson.parse(r.body)).get("error"));
         check("list_scenes-32002", er != null && Long.valueOf(-32002L).equals(asLong(er.get("code"))), r.body);
 
         // 10. 方法级
-        r = http(port, "GET", "/mcp", TOKEN, null, null);
+        r = http(port, "GET", "/mcp", AUTH, null, null);
         check("get-405", r.status == 405, "status=" + r.status);
-        r = http(port, "DELETE", "/mcp", TOKEN, null, null);
+        r = http(port, "DELETE", "/mcp", AUTH, null, null);
         check("delete-200", r.status == 200, "status=" + r.status);
-        r = http(port, "POST", "/other", TOKEN, "{}", null);
+        r = http(port, "POST", "/other", AUTH, "{}", null);
         check("other-404", r.status == 404, "status=" + r.status);
-        r = http(port, "POST", "/mcp", TOKEN, "not-json", null);
+        r = http(port, "POST", "/mcp", AUTH, "not-json", null);
         check("bad-json-400", r.status == 400 && r.body.contains("-32700"), r.status + " " + r.body);
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"nope\"}", null);
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"nope\"}", null);
         er = MiniJson.asMap(MiniJson.asMap(MiniJson.parse(r.body)).get("error"));
         check("unknown-method-32601", er != null && Long.valueOf(-32601L).equals(asLong(er.get("code"))), r.body);
 
         // 11. Origin 校验
         String evilBody = "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\"}";
-        Resp rawEvil = raw(port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nAuthorization: Bearer " + TOKEN + "\r\nContent-Type: application/json\r\nContent-Length: " + evilBody.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + evilBody);
+        Resp rawEvil = raw(port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nAuthorization: Bearer " + AUTH + "\r\nContent-Type: application/json\r\nContent-Length: " + evilBody.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + evilBody);
         check("origin-evil-403", rawEvil.status == 403, "status=" + rawEvil.status + " " + rawEvil.body.substring(0, Math.min(80, rawEvil.body.length())));
-        Resp rawChunked = raw(port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + TOKEN + "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n" + Integer.toHexString(evilBody.getBytes(StandardCharsets.UTF_8).length) + "\r\n" + evilBody + "\r\n0\r\n\r\n");
+        Resp rawChunked = raw(port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + AUTH + "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n" + Integer.toHexString(evilBody.getBytes(StandardCharsets.UTF_8).length) + "\r\n" + evilBody + "\r\n0\r\n\r\n");
         check("chunked-body-200", rawChunked.status == 200 && rawChunked.body.contains("\"ok\":true"), "status=" + rawChunked.status + " " + rawChunked.body.substring(0, Math.min(120, rawChunked.body.length())));
-        r = http(port, "POST", "/mcp", TOKEN, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"ping\"}", "http://localhost:6274");
+        r = http(port, "POST", "/mcp", AUTH, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"ping\"}", "http://localhost:6274");
         check("origin-localhost-200", r.status == 200, "status=" + r.status);
 
         // 12. 批量
-        r = http(port, "POST", "/mcp", TOKEN, "[{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/list\"}]", null);
+        r = http(port, "POST", "/mcp", AUTH, "[{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/list\"}]", null);
         List<?> arr = MiniJson.asList(MiniJson.parse(r.body));
         check("batch-array", r.status == 200 && arr != null && arr.size() == 2, "status=" + r.status + " body=" + r.body.substring(0, Math.min(120, r.body.length())));
 

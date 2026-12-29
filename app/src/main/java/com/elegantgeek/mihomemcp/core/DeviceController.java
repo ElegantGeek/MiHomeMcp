@@ -251,7 +251,7 @@ public class DeviceController {
             appendLog("[mihome] 控制 " + d.displayName() + " " + action + " 失败: " + t
                     + " source=" + source + " req=" + req);
         } finally {
-            if (gate.entered) ControlGate.release(gateKey, gate.token);
+            if (gate.entered) ControlGate.release(gateKey, gate.lease);
         }
         return out;
     }

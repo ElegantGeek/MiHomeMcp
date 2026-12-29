@@ -43,3 +43,7 @@ work/
 # OS
 .DS_Store
 Thumbs.db
+
+# EGR local-only release docs / cloud state (never publish)
+RELEASE.md
+.egr-cloud.json

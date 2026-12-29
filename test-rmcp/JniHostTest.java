@@ -50,11 +50,11 @@ public class JniHostTest {
 
     static class Resp { int status; String body; }
 
-    static Resp post(int port, String body, String token) throws Exception {
+    static Resp post(int port, String body, String auth) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/mcp").openConnection();
         c.setRequestMethod("POST");
         c.setConnectTimeout(3000); c.setReadTimeout(8000);
-        if (token != null) c.setRequestProperty("Authorization", "Bearer " + token);
+        if (auth != null) c.setRequestProperty("Authorization", "Bearer " + auth);
         c.setRequestProperty("Content-Type", "application/json");
         c.setRequestProperty("Accept", "application/json, text/event-stream");
         c.setDoOutput(true);
@@ -74,7 +74,7 @@ public class JniHostTest {
     @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
         int port = Integer.parseInt(args[0]);
-        String token = "jnihosttoken0123456789abcdef";
+        String auth = java.util.UUID.randomUUID().toString().replace("-", "");
         StubBackend backend = new StubBackend();
         AtomicInteger statCount = new AtomicInteger();
         List<String> statLines = Collections.synchronizedList(new ArrayList<>());
@@ -95,7 +95,7 @@ public class JniHostTest {
         Method ne = RustMcpServer.class.getDeclaredMethod("nativeLastError"); ne.setAccessible(true);
         Method nstop = RustMcpServer.class.getDeclaredMethod("nativeStop"); nstop.setAccessible(true);
 
-        int rc = (Integer) ns.invoke(null, token, port, false);
+        int rc = (Integer) ns.invoke(null, auth, port, false);
         check("nativeStart-0", rc == 0, "rc=" + rc + " err=" + ne.invoke(null));
         String ver = String.valueOf(nv.invoke(null));
         check("nativeVersion", ver.contains("rmcp"), ver);
@@ -103,21 +103,21 @@ public class JniHostTest {
 
         // 鉴权
         Resp r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "bad");
-        check("bad-token-401", r.status == 401, r.status + " " + r.body);
+        check("bad-auth-401", r.status == 401, r.status + " " + r.body);
 
         // initialize
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"jni-test\",\"version\":\"0\"}}}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"jni-test\",\"version\":\"0\"}}}", auth);
         Map<String, Object> d = MiniJson.asMap(MiniJson.parse(r.body));
         Map<String, Object> res = d == null ? null : MiniJson.asMap(d.get("result"));
         check("init-echo", res != null && "2025-06-18".equals(res.get("protocolVersion")), r.body);
         check("init-instructions-cn", res != null && String.valueOf(res.get("instructions")).contains("米家设备 MCP 服务"), res == null ? null : res.get("instructions"));
 
         // 通知
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", auth);
         check("notify-202", r.status == 202, r.status + " " + r.body);
 
         // tools/list 与 Java 注册表完全一致
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", auth);
         d = MiniJson.asMap(MiniJson.parse(r.body));
         res = d == null ? null : MiniJson.asMap(d.get("result"));
         Object tools = res == null ? null : res.get("tools");
@@ -127,31 +127,31 @@ public class JniHostTest {
         check("tools-list-matches-registry", same, "n=" + (tools instanceof List ? ((List<?>) tools).size() : -1) + "\n  exp=" + expected.substring(0, Math.min(400, expected.length())) + "\n  act=" + actual.substring(0, Math.min(400, actual.length())));
 
         // tools/call 成功 + 参数归一化（打开→on，brightness 150→100）
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"打开\",\"brightness\":150}}}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"打开\",\"brightness\":150}}}", auth);
         d = MiniJson.asMap(MiniJson.parse(r.body));
         res = d == null ? null : MiniJson.asMap(d.get("result"));
         check("call-control-ok", res != null && !Boolean.TRUE.equals(res.get("isError")) && "on".equals(backend.lastAction), r.body);
         Map<String, Object> sc = res == null ? null : MiniJson.asMap(res.get("structuredContent"));
         check("call-control-structured", sc != null && Boolean.TRUE.equals(sc.get("ok")) && "on".equals(sc.get("action")), sc);
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"brightness\",\"value\":150}}}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"control_device\",\"arguments\":{\"id\":\"1001\",\"action\":\"brightness\",\"value\":150}}}", auth);
         d = MiniJson.asMap(MiniJson.parse(r.body));
         res = d == null ? null : MiniJson.asMap(d.get("result"));
         check("call-control-brightness-clamped", res != null && !Boolean.TRUE.equals(res.get("isError")) && "brightness".equals(backend.lastAction) && backend.lastArgs != null && backend.lastArgs.get("value") instanceof Number && ((Number) backend.lastArgs.get("value")).intValue() == 100, r.body + " args=" + backend.lastArgs);
 
         // 缺参 → -32602
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"get_device_state\",\"arguments\":{}}}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"get_device_state\",\"arguments\":{}}}", auth);
         d = MiniJson.asMap(MiniJson.parse(r.body));
         Map<String, Object> err = d == null ? null : MiniJson.asMap(d.get("error"));
         check("missing-id-32602", err != null && Integer.valueOf(-32602).equals(((Number) err.get("code")).intValue()), r.body);
 
         // 未知工具 → -32602
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}", auth);
         d = MiniJson.asMap(MiniJson.parse(r.body));
         err = d == null ? null : MiniJson.asMap(d.get("error"));
         check("unknown-tool-32602", err != null && Integer.valueOf(-32602).equals(((Number) err.get("code")).intValue()), r.body);
 
         // 能力不支持（业务失败）→ isError 工具结果 + structuredContent
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"list_scenes\",\"arguments\":{}}}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"list_scenes\",\"arguments\":{}}}", auth);
         d = MiniJson.asMap(MiniJson.parse(r.body));
         res = d == null ? null : MiniJson.asMap(d.get("result"));
         sc = res == null ? null : MiniJson.asMap(res.get("structuredContent"));
@@ -167,7 +167,7 @@ public class JniHostTest {
         for (int i = 0; i < N; i++) {
             ts[i] = new Thread(() -> {
                 try {
-                    Resp rr = post(port, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"list_devices\",\"arguments\":{}}}", token);
+                    Resp rr = post(port, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"list_devices\",\"arguments\":{}}}", auth);
                     Map<String, Object> dd = MiniJson.asMap(MiniJson.parse(rr.body));
                     Map<String, Object> rrres = dd == null ? null : MiniJson.asMap(dd.get("result"));
                     if (rr.status == 200 && rrres != null && !Boolean.TRUE.equals(rrres.get("isError"))) synchronized (okCount) { okCount[0]++; }
@@ -190,9 +190,9 @@ public class JniHostTest {
         check("stop-releases-port", released, "port=" + port);
 
         // 失败后再次启动（同进程重启）
-        rc = (Integer) ns.invoke(null, token, port, false);
+        rc = (Integer) ns.invoke(null, auth, port, false);
         check("restart-0", rc == 0, "rc=" + rc + " err=" + ne.invoke(null));
-        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"list_devices\",\"arguments\":{}}}", token);
+        r = post(port, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"list_devices\",\"arguments\":{}}}", auth);
         check("restart-call-ok", r.status == 200 && r.body.contains("示例灯具A"), r.status + " " + r.body.substring(0, Math.min(160, r.body.length())));
         nstop.invoke(null);
 
